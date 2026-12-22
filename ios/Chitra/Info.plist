@@ -31,7 +31,6 @@
   <!-- The server is a LAN box on plain HTTP, like the Android client's usesCleartextTraffic. -->
   <key>NSAppTransportSecurity</key>
   <dict>
-    <key>NSAllowsArbitraryLoads</key><true/>
     <key>NSAllowsLocalNetworking</key><true/>
   </dict>
   <key>NSPhotoLibraryUsageDescription</key>

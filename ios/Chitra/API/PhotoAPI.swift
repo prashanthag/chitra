@@ -32,16 +32,16 @@ struct PhotoAPI {
     let baseUrl: String
     private let session: URLSession
 
+    private static let defaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 60
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
     init(baseUrl: String, session: URLSession? = nil) {
         self.baseUrl = Urls.base(baseUrl)
-        if let session {
-            self.session = session
-        } else {
-            let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 60
-            cfg.waitsForConnectivity = false
-            self.session = URLSession(configuration: cfg)
-        }
+        self.session = session ?? Self.defaultSession
     }
 
     private static let decoder = JSONDecoder()
@@ -68,7 +68,8 @@ struct PhotoAPI {
             if http.statusCode == 401 {
                 // Signed out, or the Locked folder wants its password again:
                 // the session object decides which sheet to show.
-                let path = request.url?.path ?? ""
+                var path = request.url?.path ?? ""
+                if let query = request.url?.query { path += "?" + query }
                 Task { @MainActor in AuthSession.shared.unauthorized(path: path) }
             }
             throw APIError.http(http.statusCode)
@@ -285,6 +286,10 @@ struct PhotoAPI {
 
     func edit(_ id: String, params: [String: JSONValue]) async throws {
         try await fire("POST", "api/media/\(id)/edit", body: try Self.encoder.encode(params))
+    }
+
+    func revert(_ id: String) async throws {
+        try await fire("POST", "api/media/\(id)/revert")
     }
 
     func createUserAlbum(name: String, mediaIds: [String] = []) async throws -> UserAlbumResp {

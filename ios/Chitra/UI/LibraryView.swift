@@ -10,7 +10,7 @@ struct LibraryView: View {
     @ObservedObject private var auth = AuthSession.shared
 
     @State private var path: [LibraryRoute] = LibraryRoute.initialPath()
-    @State private var viewerIndex: Int?
+    @State private var viewer: ViewerPresentation?
     @State private var picked: [PhotosPickerItem] = []
     @State private var confirmDeleteSelection = false
     @State private var openedDebugViewer = false
@@ -30,10 +30,7 @@ struct LibraryView: View {
                     }
                 }
         }
-        .fullScreenCover(item: Binding(
-            get: { viewerIndex.map { ViewerPresentation(index: $0) } },
-            set: { if $0 == nil { viewerIndex = nil } }
-        )) { presentation in
+        .fullScreenCover(item: $viewer) { presentation in
             // Members add and organise but never delete or rewrite files;
             // the Locked folder is an admin feature.
             ViewerView(
@@ -46,7 +43,7 @@ struct LibraryView: View {
                 onRestore: auth.canDelete ? { vm.restore($0) } : nil,
                 onRotate: auth.canDelete ? { vm.rotate($0) } : nil,
                 onEdit: auth.canDelete ? { item in
-                    viewerIndex = nil
+                    viewer = nil
                     path.append(.editor(item))
                 } : nil,
                 onAlbumChanged: {},
@@ -57,7 +54,7 @@ struct LibraryView: View {
             // the full-screen chrome can be looked at without a tap.
             if !empty, !openedDebugViewer, DebugHooks.initialRoute == "viewer" {
                 openedDebugViewer = true
-                viewerIndex = 0
+                viewer = ViewerPresentation(index: 0)
             }
         }
         .onChange(of: picked) { _, items in
@@ -110,7 +107,7 @@ struct LibraryView: View {
                     if vm.isSelecting {
                         vm.toggleSelection(item)
                     } else {
-                        viewerIndex = vm.items.firstIndex(of: item) ?? 0
+                        viewer = ViewerPresentation(index: vm.items.firstIndex(of: item) ?? 0)
                     }
                 },
                 onLoadMore: { vm.loadNext() },

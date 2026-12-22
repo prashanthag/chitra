@@ -37,7 +37,10 @@ final class BackupService: ObservableObject {
 
     private let settings = SettingsStore.shared
     private let ledger = UploadLedger.shared
+    /// The last run asked for; each waits for the one before it.
     private var current: Task<Void, Never>?
+    /// Every run not finished yet, so that cancelling reaches the running one too.
+    private var unfinished: [UUID: Task<Void, Never>] = [:]
     private var observer: LibraryObserver?
     private let network = NetworkMonitor()
 
@@ -68,7 +71,7 @@ final class BackupService: ObservableObject {
 
     func stop() {
         observer = nil
-        current?.cancel()
+        cancel()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)
     }
 
@@ -92,20 +95,30 @@ final class BackupService: ObservableObject {
     /// "Back up now": a manual run ignores the Wi-Fi-only preference, like the
     /// Android button does.
     func runNow(manual: Bool) {
+        enqueue(manual: manual)
+    }
+
+    @discardableResult
+    private func enqueue(manual: Bool) -> Task<Void, Never> {
         let previous = current
-        current = Task { [weak self] in
+        let id = UUID()
+        let work = Task { [weak self] in
             // One run at a time. The foreground sweep, the library trigger and
             // "Back up now" can all fire within a minute; unserialised they
             // would each re-plan the same roll and pre-flight it three times
             // over. Waiting rather than skipping, so a manual tap still runs.
             await previous?.value
             guard let self else { return }
-            await self.runOnce(manual: manual)
+            if !Task.isCancelled { await self.runOnce(manual: manual) }
+            self.unfinished[id] = nil
         }
+        unfinished[id] = work
+        current = work
+        return work
     }
 
     func cancel() {
-        current?.cancel()
+        unfinished.values.forEach { $0.cancel() }
     }
 
     private func observeLibrary() {
@@ -127,11 +140,13 @@ final class BackupService: ObservableObject {
         // The next one is queued up front: a run that the system kills still
         // leaves a successor behind.
         scheduleBackgroundRun()
-        let work = Task { @MainActor in
-            await self.runOnce(manual: false)
-            task.setTaskCompleted(success: true)
+        let work = enqueue(manual: false)
+        Task { @MainActor in
+            await work.value
+            task.setTaskCompleted(success: !work.isCancelled)
         }
-        task.expirationHandler = { work.cancel() }
+        // Time is up for whatever is running, including a run this one waits for.
+        task.expirationHandler = { Task { @MainActor [weak self] in self?.cancel() } }
     }
 
     // MARK: - The run
@@ -147,8 +162,9 @@ final class BackupService: ObservableObject {
         }
         // Wi-Fi only applies to the automatic triggers; the button is the
         // user saying "now, on whatever connection this is".
-        if !manual && prefs.wifiOnly && network.isExpensive {
-            return
+        if !manual && prefs.wifiOnly {
+            await network.waitForFirstUpdate()
+            if network.isExpensive { return }
         }
 
         let deviceName = DeviceInfo.name()
@@ -175,9 +191,21 @@ final class BackupService: ObservableObject {
         }
 
         // Keep going for a while after the user swipes away, the way a
-        // foreground data-sync job does on Android.
-        let assertion = UIApplication.shared.beginBackgroundTask(withName: "chitra-backup")
-        defer { if assertion != .invalid { UIApplication.shared.endBackgroundTask(assertion) } }
+        // foreground data-sync job does on Android. Always provide an
+        // expirationHandler so iOS doesn't watchdog-kill the app.
+        var assertion: UIBackgroundTaskIdentifier = .invalid
+        let endAssertion = {
+            if assertion != .invalid {
+                let id = assertion
+                assertion = .invalid
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+        assertion = UIApplication.shared.beginBackgroundTask(withName: "chitra-backup") { [weak self] in
+            self?.cancel()
+            endAssertion()
+        }
+        defer { endAssertion() }
 
         var progress = BackupRun(done: base, total: base + plan.count)
         run = progress
@@ -292,19 +320,35 @@ private final class LibraryObserver: NSObject, PHPhotoLibraryChangeObserver {
 /// the Wi-Fi-only preference.
 final class NetworkMonitor {
     private let monitor = NWPathMonitor()
-    private var expensive = false
+    // Fail closed until NWPathMonitor reports a non-expensive route so
+    // Wi-Fi-only backups never start over cellular on cold launch.
+    private var expensive = true
+    private var known = false
     private let lock = NSLock()
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             self?.lock.lock()
             self?.expensive = path.isExpensive || path.isConstrained
+            self?.known = true
             self?.lock.unlock()
         }
         monitor.start(queue: DispatchQueue(label: "com.buildapp.photos.network"))
     }
 
     deinit { monitor.cancel() }
+
+    /// Right after launch the route is not known yet: give it up to two seconds.
+    func waitForFirstUpdate() async {
+        for _ in 0..<20 where !isKnown {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    private var isKnown: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return known
+    }
 
     var isExpensive: Bool {
         lock.lock(); defer { lock.unlock() }

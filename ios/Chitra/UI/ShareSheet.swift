@@ -19,9 +19,11 @@ enum Downloader {
     static func downloadForSharing(item: MediaItem, serverURL: String) async -> URL? {
         let isHEIC = ["heic", "heif"].contains(item.ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased())
         let source = Urls.full(serverURL, item.id, asJpeg: isHEIC)
-        let name = isHEIC
+        let rawName = isHEIC
             ? item.name.replacingOccurrences(of: "\\.hei[cf]$", with: ".jpg", options: [.regularExpression, .caseInsensitive])
             : item.name
+        let candidate = URL(fileURLWithPath: rawName).lastPathComponent
+        let name = (!candidate.isEmpty && candidate != "." && candidate != "..") ? candidate : "\(item.id).bin"
         guard let url = URL(string: source) else { return nil }
         var request = URLRequest(url: url)
         Auth.apply(to: &request)

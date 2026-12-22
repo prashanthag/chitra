@@ -156,28 +156,38 @@ enum Uploader {
             .appendingPathComponent("upload-\(UUID().uuidString).multipart")
         FileManager.default.createFile(atPath: staged.path, contents: nil)
         let handle = try FileHandle(forWritingTo: staged)
+        let safeName = name
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\"", with: "_")
 
-        func writeString(_ s: String) { handle.write(Data(s.utf8)) }
-        func field(_ key: String, _ value: String) {
-            writeString("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
+        func writeString(_ s: String) throws { try handle.write(contentsOf: Data(s.utf8)) }
+        func field(_ key: String, _ value: String) throws {
+            try writeString("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
         }
 
-        if let device = source.device { field("device", device) }
-        if let make = source.deviceMake { field("device_make", make) }
-        if let folder = source.folder { field("folder", folder) }
-        writeString("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\n")
-        writeString("Content-Type: \(mime)\r\n\r\n")
-
         do {
-            try await writePayload { chunk in handle.write(chunk) }
+            if let device = source.device { try field("device", device) }
+            if let make = source.deviceMake { try field("device_make", make) }
+            if let folder = source.folder { try field("folder", folder) }
+            try writeString("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n")
+            try writeString("Content-Type: \(mime)\r\n\r\n")
+
+            var writeError: Error?
+            try await writePayload { chunk in
+                guard writeError == nil else { return }
+                do { try handle.write(contentsOf: chunk) }
+                catch { writeError = error }
+            }
+            if let writeError { throw writeError }
+            try writeString("\r\n--\(boundary)--\r\n")
+            try handle.close()
+            return staged
         } catch {
             try? handle.close()
             try? FileManager.default.removeItem(at: staged)
             throw error
         }
-        writeString("\r\n--\(boundary)--\r\n")
-        try handle.close()
-        return staged
     }
 
     private static func send(_ body: URL, name: String, serverUrl: String) async -> FileResult {

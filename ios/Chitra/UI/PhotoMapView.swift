@@ -30,9 +30,11 @@ struct PhotoMapView: View {
                         Annotation(location.name,
                                    coordinate: CLLocationCoordinate2D(latitude: location.lat, longitude: location.lng)) {
                             Button {
+                                let ext = (location.name as NSString).pathExtension
                                 viewer = ViewerPresentation(
                                     index: 0,
-                                    snapshot: [MediaItem(id: location.id, name: location.name, kind: location.kind)])
+                                    snapshot: [MediaItem(id: location.id, name: location.name, kind: location.kind,
+                                                         ext: ext.isEmpty ? ".jpg" : ".\(ext)")])
                             } label: {
                                 RemoteImage(url: Urls.thumb(serverURL, location.id, w: 160))
                                     .frame(width: 46, height: 46)

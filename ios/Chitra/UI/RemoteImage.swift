@@ -28,6 +28,15 @@ actor ImageLoader {
         memory.object(forKey: urlString as NSString)
     }
 
+    /// Clear decoded memory images and on-disk HTTP cache (called on logout and
+    /// Locked-folder relock so private photos never linger on disk).
+    func clearCaches() {
+        memory.removeAllObjects()
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
     func image(for urlString: String) async -> UIImage? {
         if let hit = memory.object(forKey: urlString as NSString) { return hit }
         if let running = inFlight[urlString] { return await running.value }

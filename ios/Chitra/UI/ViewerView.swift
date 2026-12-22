@@ -135,7 +135,7 @@ struct ViewerView: View {
             // Only the settled page gets a live player, so swiping never spins
             // up several decoders at once.
             if isCurrent {
-                VideoPage(url: Urls.play(serverURL, item.id))
+                VideoPage(item: item, serverURL: serverURL)
             } else {
                 RemoteImage(url: Urls.thumb(serverURL, item.id, version: item.editVersion, w: 1024),
                             contentMode: .fit)
@@ -382,11 +382,39 @@ private struct ZoomableImage: View {
     }
 }
 
-/// The server's /play endpoint redirects to the original or to a live 1080p
-/// H.264 transcode, so AVPlayer can play whatever the library holds.
+/**
+ Video playback.
+
+ The server's /play endpoint answers 302 to either the original file or a live
+ transcode. The transcode is a chunked response with no Content-Length and no
+ Range support, which AVFoundation refuses outright — it needs byte ranges for
+ progressive MP4 — so anything /play judged too big for direct play showed the
+ crossed-out play symbol and never started.
+
+ The judgement is also an Android-era one: the server caps direct play at 1080p
+ and 16 Mbit/s because the weakest Android device had to cope. Every iPhone
+ since the 6s decodes 4K HEVC in hardware, so for a container AVFoundation
+ understands we skip /play and stream the original, which does serve ranges and
+ therefore seeks. Anything else — a Matroska file, an exotic codec — still goes
+ through /play, and if the original turns out to be unplayable we retry there
+ rather than leave a dead frame.
+ */
 private struct VideoPage: View {
-    let url: String
+    let item: MediaItem
+    let serverURL: String
+
     @State private var player: AVPlayer?
+    @State private var statusObserver: NSKeyValueObservation?
+    @State private var triedTranscode = false
+    @State private var isActive = false
+
+    /// Containers AVFoundation opens natively. Others must be transcoded.
+    private static let nativeContainers: Set<String> = ["mp4", "m4v", "mov"]
+
+    private var isNativeContainer: Bool {
+        Self.nativeContainers.contains(
+            item.ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased())
+    }
 
     var body: some View {
         Group {
@@ -396,18 +424,50 @@ private struct VideoPage: View {
                 Color.black
             }
         }
+        .id(item.id)
         .onAppear {
-            guard let source = URL(string: url) else { return }
-            // The session header rides along on the redirect to the original
-            // or the transcode, the way the JSON calls carry it.
-            let asset = AVURLAsset(url: source, options: ["AVURLAssetHTTPHeaderFieldsKey": Auth.headers()])
-            let created = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            created.play()
-            player = created
+            isActive = true
+            triedTranscode = !isNativeContainer
+            start(url: isNativeContainer ? Urls.full(serverURL, item.id) : Urls.play(serverURL, item.id))
         }
         .onDisappear {
+            isActive = false
+            statusObserver = nil
             player?.pause()
             player = nil
         }
+    }
+
+    private func start(url: String) {
+        guard isActive, let source = URL(string: url) else { return }
+        // Both, deliberately. The header authenticates the first request; the
+        // cookie is what survives /play's 302, because AVFoundation drops
+        // custom headers when it follows a redirect.
+        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": Auth.headers()]
+        let cookies = Auth.cookies(for: serverURL)
+        if !cookies.isEmpty {
+            options[AVURLAssetHTTPCookiesKey] = cookies
+            // The shared jar covers anything that builds its own request.
+            cookies.forEach(HTTPCookieStorage.shared.setCookie)
+        }
+        let playerItem = AVPlayerItem(asset: AVURLAsset(url: source, options: options))
+        statusObserver = playerItem.observe(\.status) { observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor in fallBackToTranscode() }
+        }
+        let created = AVPlayer(playerItem: playerItem)
+        created.play()
+        player = created
+    }
+
+    /// The original would not open — an odd codec inside an mp4, say. Let the
+    /// server transcode it after all.
+    private func fallBackToTranscode() {
+        guard isActive, !triedTranscode else { return }
+        triedTranscode = true
+        statusObserver = nil
+        player?.pause()
+        player = nil
+        start(url: Urls.play(serverURL, item.id))
     }
 }

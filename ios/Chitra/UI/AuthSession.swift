@@ -87,14 +87,15 @@ final class AuthSession: ObservableObject {
     func relock(serverURL: String) async {
         try? await PhotoAPI(baseUrl: serverURL).lockLocked()
         unlocked = false
+        await ImageLoader.shared.clearCaches()
     }
 
-    /// Every 401 the API sees lands here. Signed in means locked content
-    /// wants the password again; otherwise the server wants a login. The
-    /// unlock call itself failing with 401 means the session is gone.
+    /// Every 401 the API sees lands here, with its path and query. Only locked-content endpoints prompt
+    /// for the Locked-folder password; a 401 elsewhere means the session was
+    /// revoked/expired and the user must sign in again.
     func unauthorized(path: String) {
         if path.hasSuffix("/api/login") { return }
-        if user != nil, !path.hasSuffix("/api/locked/unlock") {
+        if user != nil, Auth.isLockedContent(path) {
             needsUnlock = true
         } else {
             forget()
@@ -110,10 +111,13 @@ final class AuthSession: ObservableObject {
     }
 
     private func forget() {
+        // An open server has no session to forget: keep its thumbnails.
+        let hadSession = user != nil || Auth.token != nil
         user = nil
         Auth.token = nil
         needsUnlock = false
         afterUnlock = nil
         for key in ["user_id", "user_name", "user_role"] { defaults.removeObject(forKey: key) }
+        if hadSession { Task { await ImageLoader.shared.clearCaches() } }
     }
 }

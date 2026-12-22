@@ -23,9 +23,8 @@ xcrun simctl launch booted com.buildapp.photos
 ```
 
 Point it at your server on first launch: **Settings → Server**. The default is
-the same LAN address the Android client ships with
-(`http://192.168.68.74:8000`). Plain HTTP to a LAN box is allowed via
-`NSAllowsArbitraryLoads`, the counterpart of Android's `usesCleartextTraffic`.
+`http://192.168.68.74:8000`. Plain HTTP works for LAN addresses only
+(`NSAllowsLocalNetworking`); a server with a public host name needs HTTPS.
 
 ## Tests
 
@@ -83,6 +82,17 @@ screen with everything hung off one top bar:
 The viewer follows Photos too: a translucent bar with the capture date, actions
 on a bottom toolbar, both hidden by a tap, a downward drag to dismiss, pinch
 and double-tap to zoom, and metadata in a half-height sheet.
+
+**Video** takes a different route from the Android client's. `/play` answers a
+302 to either the original or a live transcode, and AVFoundation both drops
+custom headers across a redirect and refuses the transcode outright (it is
+chunked, with no Content-Length and no Range support). So the session also
+rides as a cookie, which survives the hop, and for a container AVFoundation
+opens natively — mp4, m4v, mov — the player streams the original directly,
+which serves byte ranges and therefore seeks. The server's 1080p / 16 Mbit/s
+direct-play cap is an Android-era assumption; every iPhone since the 6s decodes
+4K HEVC in hardware. Anything else still goes through `/play`, and a file that
+will not open falls back to it.
 
 The Android client's Material affordances — floating action button, chip rail,
 circular overlay buttons, inline info card — are deliberately absent. Every

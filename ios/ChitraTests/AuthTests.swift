@@ -62,4 +62,10 @@ final class AuthTests: XCTestCase {
         XCTAssertEqual("Bearer abc123", signedIn.value(forHTTPHeaderField: "Authorization"))
         XCTAssertEqual(["Authorization": "Bearer abc123"], Auth.headers())
     }
+
+    func testLockedContentIsToldFromAnEndedSession() {
+        XCTAssertTrue(Auth.isLockedContent("/api/media?locked=1&page=2"))
+        XCTAssertFalse(Auth.isLockedContent("/api/media?page=2"))
+        XCTAssertFalse(Auth.isLockedContent("/api/locked/unlock"))
+    }
 }

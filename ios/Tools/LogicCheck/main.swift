@@ -38,6 +38,9 @@ let sealedAlbum = try! JSONDecoder().decode(UserAlbum.self, from: Data(#"{"id": 
 check("locked album", sealedAlbum.locked && sealedAlbum.sealed && sealedAlbum.cover == nil)
 let plainAlbum = try! JSONDecoder().decode(UserAlbum.self, from: Data(#"{"id": 4, "name": "Trip"}"#.utf8))
 check("plain album not locked", !plainAlbum.locked && !plainAlbum.sealed)
+check("locked listing asks for the password", Auth.isLockedContent("/api/media?locked=1&page=2"))
+check("plain listing means signed out", !Auth.isLockedContent("/api/media?page=2"))
+check("unlock itself is not locked content", !Auth.isLockedContent("/api/locked/unlock"))
 let savedToken = Auth.token
 Auth.token = nil
 var anonymousRequest = URLRequest(url: URL(string: "http://h:1/api/media")!)
