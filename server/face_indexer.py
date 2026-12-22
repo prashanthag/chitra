@@ -96,15 +96,22 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def load_image(path: Path) -> np.ndarray | None:
-    """Return an HxWx3 BGR numpy array (what insightface wants) or None."""
+def load_image(path: Path) -> tuple[np.ndarray, float, float] | None:
+    """Return (HxWx3 BGR numpy array, scale_x, scale_y) or None.
+    scale_x / scale_y map coordinates on the downscaled image back to the
+    EXIF-transposed full-resolution image so stored bboxes match cluster_thumb
+    and media_passport."""
     try:
         with Image.open(path) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
+            orig_w, orig_h = im.size
             if max(im.size) > MAX_EDGE:
                 im.thumbnail((MAX_EDGE, MAX_EDGE), Image.LANCZOS)
+            cur_w, cur_h = im.size
+            sx = orig_w / cur_w if cur_w else 1.0
+            sy = orig_h / cur_h if cur_h else 1.0
             arr = np.asarray(im)
-        return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+        return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), sx, sy
     except Exception as e:
         print(f"  load failed: {e}", file=sys.stderr)
         return None
@@ -167,13 +174,16 @@ def detect(app: FaceAnalysis, conn: sqlite3.Connection, batch_limit: int | None 
     start = time.time()
     processed = 0
     inserted_faces = 0
-    for mid, path, img in _prefetch(todo, workers, workers * 2):
+    for mid, path, loaded in _prefetch(todo, workers, workers * 2):
         n_faces = 0
-        if img is not None:
+        if loaded is not None:
+            img, sx, sy = loaded
             try:
                 results = app.get(img)
                 for face in results:
-                    bbox = face.bbox.astype(int).tolist()  # [x1,y1,x2,y2]
+                    x1, y1, x2, y2 = face.bbox.tolist()
+                    bbox = [int(round(x1 * sx)), int(round(y1 * sy)),
+                            int(round(x2 * sx)), int(round(y2 * sy))]
                     emb = face.normed_embedding.astype(np.float32).tobytes()
                     score = float(face.det_score)
                     cur.execute(

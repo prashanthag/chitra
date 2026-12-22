@@ -181,6 +181,31 @@
 /* Members cannot delete, move or rewrite files: those controls disappear. */
 body.nodelete #selRemove, body.nodelete #selMove, body.nodelete #selTrash, body.nodelete #selDelete,
 body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:none !important; }
+/* Photo Editor */
+#editor { position:fixed; inset:0; z-index:120; background:#0b0b0e; display:none; grid-template-columns:1fr 310px; }
+#editor.on { display:grid; }
+#edStage { position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#050507; user-select:none; }
+#edFrame { position:relative; display:inline-block; line-height:0; max-width:92%; max-height:86vh; }
+#edImg { display:block; max-width:92vw; max-height:84vh; width:auto; height:auto; object-fit:contain; transition:transform .18s ease; }
+#edVig { position:absolute; inset:0; pointer-events:none; }
+#edCropLayer { position:absolute; inset:0; display:none; cursor:crosshair; background:rgba(0,0,0,.38); }
+#edCropLayer.on { display:block; }
+#edCropBox { position:absolute; border:2px solid #fff; box-shadow:0 0 0 9999px rgba(0,0,0,.45); background:transparent; pointer-events:none; }
+#edCompare { position:absolute; bottom:18px; left:50%; transform:translateX(-50%); background:rgba(20,20,26,.85);
+        border:1px solid var(--border); color:#fff; padding:6px 14px; border-radius:20px; font-size:12px; cursor:pointer; }
+#edPanel { background:var(--panel); border-left:1px solid var(--border); padding:16px; display:flex; flex-direction:column; gap:12px; overflow-y:auto; }
+#edPanel h3 { margin:0; font-size:15px; display:flex; align-items:center; justify-content:space-between; }
+.ed-tools { display:flex; flex-wrap:wrap; gap:6px; }
+.ed-tools .btn.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+.ed-slider { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--dim); }
+.ed-slider .lbl { display:flex; justify-content:space-between; color:var(--text); }
+.ed-slider input[type=range] { width:100%; accent-color:var(--accent); }
+.ed-crop-presets { display:none; flex-wrap:wrap; gap:6px; }
+.ed-crop-presets.on { display:flex; }
+.ed-foot { margin-top:auto; display:flex; flex-direction:column; gap:8px; padding-top:10px; border-top:1px solid var(--border); }
+.ed-foot .row { display:flex; gap:8px; }
+.ed-foot .row .btn { flex:1; }
+@media (max-width: 820px) { #editor { grid-template-columns:1fr; grid-template-rows:1fr 48vh; } #edPanel { border-left:0; border-top:1px solid var(--border); } }
 </style>
 </head>
 <body>
@@ -246,6 +271,7 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
     <button class="iconbtn" onclick="closeViewer()">✕</button>
     <span class="grow"></span>
     <button class="iconbtn" id="vFull" title="Open full size" onclick="openFull()">⤢</button>
+    <button class="iconbtn editonly" id="vEdit" title="Edit photo" onclick="openEditor()">✎</button>
     <button class="iconbtn" id="vId" title="ID / passport photo (white background)" onclick="idPhotoCurrent()">🪪</button>
     <button class="iconbtn" id="vShare" title="Share" onclick="shareCurrent()">⤴</button>
     <button class="iconbtn" id="vAlbum" title="Add to album" onclick="openAlbumPicker([curItem().id])">⊞</button>
@@ -288,7 +314,7 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
   <div class="box">
     <h3 id="pwTitle">Password</h3>
     <p class="hint" id="pwHint"></p>
-    <div class="pwrow"><input id="pwInput" type="password" autocomplete="current-password" /><button class="eye" type="button" title="Show password" onclick="toggleEye('pwInput', this)">👁</button></div>
+    <div class="pwrow"><input id="pwInput" type="password" autocomplete="off" /><button class="eye" type="button" title="Show password" onclick="toggleEye('pwInput', this)">👁</button></div>
     <div class="row"><button class="btn accent" id="pwOk">OK</button><button class="btn" id="pwCancel">Cancel</button><span class="err" id="pwErr"></span></div>
   </div>
 </div>
@@ -303,6 +329,54 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
   <div class="newrow">
     <input id="newAlbum" placeholder="New album name" onkeydown="if(event.key==='Enter')createAlbumFromPicker()" />
     <button class="btn accent" onclick="createAlbumFromPicker()">Create</button>
+  </div>
+</div>
+<div id="editor">
+  <div id="edStage">
+    <div id="edFrame">
+      <img id="edImg" alt="Edit preview" />
+      <div id="edVig"></div>
+      <div id="edCropLayer"><div id="edCropBox"></div></div>
+    </div>
+    <button id="edCompare" type="button">Hold to compare original</button>
+  </div>
+  <div id="edPanel">
+    <h3><span>Edit Photo</span><button class="btn" onclick="closeEditor()">✕</button></h3>
+    <div class="ed-tools">
+      <button class="btn" id="edAutoBtn" onclick="edToggleAuto()">✨ Auto</button>
+      <button class="btn" onclick="edRotate()">↻ Rotate 90°</button>
+      <button class="btn" id="edCropBtn" onclick="edToggleCrop()">✂ Crop</button>
+      <button class="btn" onclick="edReset()">Reset</button>
+    </div>
+    <div class="ed-crop-presets" id="edCropPresets">
+      <button class="btn active" data-ratio="0" onclick="edSetRatio(0,this)">Free</button>
+      <button class="btn" data-ratio="1" onclick="edSetRatio(1,this)">1:1</button>
+      <button class="btn" data-ratio="1.3333" onclick="edSetRatio(4/3,this)">4:3</button>
+      <button class="btn" data-ratio="1.5" onclick="edSetRatio(3/2,this)">3:2</button>
+      <button class="btn" data-ratio="1.7778" onclick="edSetRatio(16/9,this)">16:9</button>
+      <button class="btn" onclick="edClearCrop()">Clear</button>
+    </div>
+    <label class="ed-slider"><span class="lbl"><span>Brightness</span><span id="edValBrightness">1.00</span></span>
+      <input id="edBrightness" type="range" min="0.3" max="1.8" step="0.02" value="1" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>Contrast</span><span id="edValContrast">1.00</span></span>
+      <input id="edContrast" type="range" min="0.3" max="1.8" step="0.02" value="1" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>Saturation</span><span id="edValSaturation">1.00</span></span>
+      <input id="edSaturation" type="range" min="0" max="2" step="0.02" value="1" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>Sharpness</span><span id="edValSharpness">1.00</span></span>
+      <input id="edSharpness" type="range" min="0" max="2" step="0.05" value="1" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>Warmth</span><span id="edValWarmth">0.00</span></span>
+      <input id="edWarmth" type="range" min="-1" max="1" step="0.05" value="0" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>Vignette</span><span id="edValVignette">0.00</span></span>
+      <input id="edVignette" type="range" min="0" max="1" step="0.05" value="0" oninput="edUpdatePreview()" /></label>
+    <label class="ed-slider"><span class="lbl"><span>AI Portrait Blur</span><span id="edValBlur">0.00</span></span>
+      <input id="edBlur" type="range" min="0" max="1" step="0.05" value="0" oninput="edUpdatePreview()" /></label>
+    <div class="ed-foot">
+      <div class="row">
+        <button class="btn accent" id="edSaveBtn" onclick="edSave(false)">Save</button>
+        <button class="btn" id="edCopyBtn" onclick="edSave(true)">Save as Copy</button>
+      </div>
+      <button class="btn danger" id="edRevertBtn" style="display:none" onclick="edRevert()">↺ Revert to Original</button>
+    </div>
   </div>
 </div>
 
@@ -426,12 +500,15 @@ async function openAccount(){
     body.innerHTML = `<button class="btn accent" onclick="showLogin()">Sign in</button>`;
   }else{
     let users=[]; if(AUTH.user.role==='admin'){ try{ users = await getJSON('/api/users'); }catch(e){} }
-    body.innerHTML = `<div>Signed in as <b>${esc(AUTH.user.name)}</b> <span class="muted">(${AUTH.user.role})</span> · <a href="#" onclick="logout();return false">sign out</a> · <a href="#" onclick="changePassword();return false">change password</a></div>`
+    body.innerHTML = `<div>Signed in as <b>${esc(AUTH.user.name)}</b> <span class="muted">(${esc(AUTH.user.role)})</span> · <a href="#" onclick="logout();return false">sign out</a> · <a href="#" onclick="changePassword();return false">change password</a></div>`
       + (AUTH.user.role==='admin'? `<div style="margin-top:10px;font-weight:600">Users</div>` + users.map(u=>
-          `<div class="urow">${esc(u.name)} <span class="role">${u.role}</span>${u.id!==AUTH.user.id? `<span class="del" title="Delete" onclick="deleteUser(${u.id},'${esc(u.name)}')">✕</span>`:''}</div>`).join('')
+          `<div class="urow">${esc(u.name)} <span class="role">${esc(u.role)}</span>${u.id!==AUTH.user.id? `<span class="del" title="Delete" data-uid="${u.id}" data-uname="${esc(u.name)}">✕</span>`:''}</div>`).join('')
         + `<div class="newrow"><input id="nuName" placeholder="Name"/><span class="pwrow" style="flex:1"><input id="nuPw" type="password" placeholder="Password"/><button class="eye" type="button" onclick="toggleEye('nuPw', this)">👁</button></span>
            <select id="nuRole"><option value="member">member</option><option value="admin">admin</option></select>
            <button class="btn accent" onclick="createUser(false)">Add</button></div>` : '');
+    body.querySelectorAll('.del[data-uid]').forEach(el=>{
+      el.addEventListener('click', ()=> deleteUser(Number(el.dataset.uid), el.dataset.uname));
+    });
   }
   pop.classList.add('on');
 }
@@ -448,10 +525,14 @@ async function deleteUser(id, name){
   await fetch(`/api/users/${id}`, {method:'DELETE'}); openAccount();
 }
 async function changePassword(){
-  const old = await askPassword({title:'Change password', hint:'Current password', okLabel:'Next'}); if(old===null) return;
-  const nw = await askPassword({title:'Change password', hint:'New password (4+ characters)', okLabel:'Change'}); if(nw===null) return;
+  const old = await askPassword({title:'Step 1 of 2 — Current password', hint:'Enter your current password', okLabel:'Next'}); if(old===null) return;
+  const nw = await askPassword({title:'Step 2 of 2 — New password', hint:'Enter your new password (4+ characters)', okLabel:'Change'}); if(nw===null) return;
+  if(nw.length < 4){ toast('New password must be at least 4 characters'); return; }
   const r = await fetch('/api/users/me/password', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({old, new: nw})});
-  toast(r.ok? 'Password changed' : 'Wrong current password');
+  if(r.ok){ toast('Password changed'); return; }
+  let msg = 'Could not change password';
+  try{ const d = await r.json(); if(d && d.error) msg = d.error; }catch(e){}
+  toast(r.status===403 ? 'Wrong current password' : msg);
 }
 const getJSON = async (p, o) => { const r = await api(p, o); if(!r.ok) throw {status:r.status}; return r.json(); };
 const esc = s => (s==null?'':String(s)).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -464,7 +545,7 @@ let CLIP_OK = false;  // is smart (CLIP) search available? set from /api/health
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('on'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('on'),1800); }
 
 // ---------- navigation ----------
-document.querySelectorAll('#nav .item').forEach(el=>{
+document.querySelectorAll('#nav .item[data-view]').forEach(el=>{
   el.addEventListener('click', ()=> switchView(el.dataset.view));
 });
 function setActive(view){
@@ -532,8 +613,11 @@ async function loadGrid(reset){
     state.page++;
     if(data.items.length < PER) state.done = true;
     $('#status').textContent = state.items.length ? (state.done? state.items.length+' shown':'') : 'Nothing here yet.';
-  }catch(e){ $('#status').textContent = 'Failed to load ('+(e.status||e)+').'; }
-  state.loading=false;
+  }catch(e){
+    if(gen !== state.gen) return;
+    $('#status').textContent = 'Failed to load ('+(e.status||e)+').';
+  }
+  if(gen === state.gen) state.loading=false;
 }
 function tileHTML(m, idx){
   const fav = m.favorite? '<span class="fav">★</span>':'';
@@ -623,14 +707,16 @@ function markTiles(){
 }
 function clearSel(){ state.sel.clear(); markTiles(); updateSelBar(); }
 async function selectAll(){
-  if(state.view==='collection'){
+  if(['collection','ualbum','search'].includes(state.view)){
     state.items.forEach(m=> state.sel.add(m.id));
   }else{
     // Walk every page of the current view so selection covers items
     // that infinite scroll hasn't rendered yet.
+    const gen = state.gen;
     let page = 1;
     while(true){
       const d = await getJSON('/api/media?'+viewParams(new URLSearchParams({page, per_page:200})));
+      if(gen !== state.gen) return;
       d.items.forEach(m=> state.sel.add(m.id));
       if(d.items.length < 200) break;
       page++;
@@ -648,15 +734,15 @@ async function bulkTrash(){
   const n = state.sel.size; if(!n) return;
   if(!confirm(`Move ${n} item${n>1?'s':''} to trash?`)) return;
   try{
-    await getJSON('/api/media/batch_trash', idsPost([...state.sel]));
-    toast(`Moved ${n} to trash`); reloadView();
+    const r = await getJSON('/api/media/batch_trash', idsPost([...state.sel]));
+    toast(`Moved ${r.count} to trash`); reloadView();
   }catch(e){ toast('Failed ('+(e.status||e)+')'); }
 }
 async function bulkRestore(){
   const n = state.sel.size; if(!n) return;
   try{
-    await getJSON('/api/media/batch_restore', idsPost([...state.sel]));
-    toast(`Restored ${n}`); reloadView();
+    const r = await getJSON('/api/media/batch_restore', idsPost([...state.sel]));
+    toast(`Restored ${r.count}`); reloadView();
   }catch(e){ toast('Failed ('+(e.status||e)+')'); }
 }
 async function bulkDelete(){
@@ -786,24 +872,25 @@ async function createAlbumPrompt(){
 }
 
 // ---------- Manual album view ----------
-async function loadUserAlbum(id){
+async function loadUserAlbum(id, retried=false){
   $('#cards').style.display='none'; $('#grid').style.display='grid'; $('#grid').innerHTML='';
   state.done = true;   // static list, no paging
   let a, items=[];
   try{ [a, items] = await Promise.all([getJSON(`/api/user_albums/${id}`), getJSON(`/api/user_albums/${id}/media`)]); }
   catch(e){
-    if(e.status===401 && AUTH.unlocked){ loadUserAlbum(id); return; }   // unlocked in the prompt: retry once
+    if(e.status===401 && AUTH.unlocked && !retried){ loadUserAlbum(id, true); return; }   // unlocked in the prompt: retry once
     $('#status').textContent = e.status===401? 'Locked album — password required.' : 'Album not found.'; return;
   }
   $('#crumb').style.display='flex';
   $('#crumb').innerHTML = `<span style="cursor:pointer" id="crumbBack">‹ Albums</span> · <b>${esc(a.name)}</b> · ${a.count} items
     <span class="acts">
-      <button class="btn" onclick="renameAlbum(${a.id}, '${esc(a.name).replace(/'/g,'&#39;')}')">Rename</button>
+      <button class="btn" id="btnRenameAlbum">Rename</button>
       ${a.locked? '' : `<button class="btn" onclick="shareAlbum(${a.id})">${a.share_token? 'Share link' : 'Share'}</button>`}
       ${isAdmin()? `<button class="btn" onclick="lockAlbum(${a.id}, ${a.locked? 'false':'true'})">${a.locked? '🔓 Unlock album' : '🔒 Lock album'}</button>` : ''}
       ${canDelete()? `<button class="btn danger" onclick="deleteAlbum(${a.id})">Delete album</button>` : ''}
     </span>`;
   $('#crumbBack').addEventListener('click', ()=> switchView('albums'));
+  $('#btnRenameAlbum').addEventListener('click', ()=> renameAlbum(a.id, a.name));
   state.items.push(...items); appendTiles(items);
   $('#status').textContent = items.length? '' : 'Empty album — select photos anywhere and use “＋ Album”.';
   if(a.locked) armIdleLock();
@@ -937,7 +1024,9 @@ $('#searchInput').addEventListener('input', e=>{
   const q = e.target.value.trim();
   searchTimer = setTimeout(()=> runSearch(q), 350);
 });
+let searchGen = 0;
 async function runSearch(q){
+  const sg = ++searchGen;
   if(!q){ $('#grid').innerHTML=''; state.items=[]; $('#status').textContent='Type to search.'; return; }
   state.items=[]; state.done=true; $('#grid').innerHTML=''; $('#status').textContent='Searching…';
   // Only attempt smart (CLIP) search when the index is built; otherwise go
@@ -945,6 +1034,7 @@ async function runSearch(q){
   if(CLIP_OK){
     try{
       const data = await getJSON('/api/search_semantic?q='+encodeURIComponent(q)+'&top_k=120');
+      if(sg !== searchGen || state.view !== 'search') return;
       state.items.push(...data.items); appendTiles(data.items);
       $('#status').textContent = data.items.length? data.items.length+' results (smart search)' : 'No matches.';
       return;
@@ -952,18 +1042,25 @@ async function runSearch(q){
   }
   try{
     const data = await getJSON('/api/media?q='+encodeURIComponent(q)+'&per_page=120');
+    if(sg !== searchGen || state.view !== 'search') return;
     state.items.push(...data.items); appendTiles(data.items);
     const note = CLIP_OK? '' : ' (filename match — build the CLIP index for smart search)';
     $('#status').textContent = (data.items.length? data.items.length+' results':'No matches')+note;
-  }catch(e2){ $('#status').textContent='Search failed.'; }
+  }catch(e2){ if(sg === searchGen && state.view === 'search') $('#status').textContent='Search failed.'; }
 }
 
 // ---------- Viewer ----------
 function curItem(){ return state.items[state.cur]; }
 function openViewer(idx){ state.cur = idx; renderViewer(); $('#viewer').classList.add('on'); history.pushState({viewer:1}, ''); }
+function stopStageVideo(){
+  const v = $('#stage video');
+  if(!v) return;
+  try{ v.pause(); v.removeAttribute('src'); v.load(); }catch(e){}
+}
 function closeViewer(fromPop){
   // Route through history so browser Back and the ✕ button behave the same.
   if(!fromPop && history.state && history.state.viewer){ history.back(); return; }
+  stopStageVideo();
   $('#viewer').classList.remove('on'); $('#tagpop').classList.remove('on'); $('#infopop').classList.remove('on'); $('#stage').innerHTML='';
 }
 window.addEventListener('popstate', e=>{
@@ -973,22 +1070,30 @@ window.addEventListener('popstate', e=>{
 });
 function renderViewer(){
   const m = curItem(); if(!m) return;
+  stopStageVideo();
   const stage = $('#stage');
   if(m.kind==='video'){
     // /play redirects to the original (seekable, Range) when this browser
     // can decode it and the bitrate suits Wi-Fi, else to the live 1080p
-    // transcode. If the original still fails to decode, fall back once.
+    // transcode. If the original fails to decode OR plays audio-only
+    // (videoWidth === 0, common with HEVC on desktop browsers), fall back once
+    // to the H.264 live transcode.
     const v0 = document.createElement('video');
     const codecs = ['h264'];
-    if(v0.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || v0.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')) codecs.push('hevc');
-    if(v0.canPlayType('video/mp4; codecs="av01.0.05M.08"')) codecs.push('av1');
+    if(v0.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')==='probably' || v0.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')==='probably') codecs.push('hevc');
+    if(v0.canPlayType('video/mp4; codecs="av01.0.05M.08"')==='probably') codecs.push('av1');
     stage.innerHTML = `<video controls autoplay playsinline src="/api/media/${m.id}/play?codecs=${codecs.join(',')}"></video>`;
     const v = stage.querySelector('video');
-    v.addEventListener('error', ()=>{
+    const fallbackToTranscode = ()=>{
       if(v.dataset.fb) return;
       v.dataset.fb = 1;
       v.src = `/api/media/${m.id}/stream.mp4`;
+      v.load();
       v.play().catch(()=>{});
+    };
+    v.addEventListener('error', fallbackToTranscode);
+    v.addEventListener('loadedmetadata', ()=>{
+      if(v.videoWidth === 0 || v.videoHeight === 0) fallbackToTranscode();
     });
   }else{
     // The viewer shows the cached 2048px preview (any format, EXIF-rotated,
@@ -997,6 +1102,7 @@ function renderViewer(){
     stage.innerHTML = `<img src="${previewUrl(m)}"/>`;
   }
   $('#vFull').style.display = m.kind==='video'? 'none':'';
+  $('#vEdit').style.display = (m.kind==='photo' && canDelete())? '' : 'none';
   $('#vLock').style.display = isAdmin()? '' : 'none';
   $('#vLock').title = state.view==='locked'? 'Unlock (back to the library)' : 'Move to Locked folder';
   $('#vLock').textContent = state.view==='locked'? '🔓' : '🔒';
@@ -1013,6 +1119,10 @@ function step(d){
   if(!state.done && n > state.items.length-8) loadGrid(false);
 }
 document.addEventListener('keydown', e=>{
+  if($('#editor').classList.contains('on')){
+    if(e.key==='Escape') closeEditor();
+    return;
+  }
   if(!$('#viewer').classList.contains('on')){
     if(e.key==='Escape' && state.sel.size) clearSel();
     return;
@@ -1043,6 +1153,208 @@ function idPhotoCurrent(){
   if(m.kind!=='photo'){ toast('Photos only'); return; }
   toast('Generating ID photo…');
   window.open(`/api/media/${m.id}/passport?size=600`, '_blank');
+}
+
+// ---------- Photo Editor (live preview, crop, non-destructive revert, copy) ----------
+const ED = { item:null, auto:false, rot:0, cropOn:false, ratio:0, crop:null, dragging:false, start:null, comparing:false };
+
+async function openEditor(){
+  const m = curItem(); if(!m || m.kind!=='photo') return;
+  ED.item = m;
+  edReset();
+  const img = $('#edImg');
+  img.src = previewUrl(m);
+  $('#edRevertBtn').style.display = 'none';
+  $('#editor').classList.add('on');
+  try{
+    const meta = await getJSON(`/api/media/${m.id}`);
+    if(ED.item && ED.item.id===m.id){
+      $('#edRevertBtn').style.display = meta.has_original? '' : 'none';
+    }
+  }catch(e){}
+}
+function closeEditor(){
+  $('#editor').classList.remove('on');
+  ED.item = null;
+}
+function edReset(){
+  ED.auto = false; ED.rot = 0; ED.crop = null; ED.cropOn = false; ED.ratio = 0;
+  $('#edAutoBtn').classList.remove('active');
+  $('#edCropBtn').classList.remove('active');
+  $('#edCropLayer').classList.remove('on');
+  $('#edCropPresets').classList.remove('on');
+  $('#edCropBox').style.display = 'none';
+  $('#edBrightness').value = 1; $('#edContrast').value = 1;
+  $('#edSaturation').value = 1; $('#edSharpness').value = 1;
+  $('#edWarmth').value = 0; $('#edVignette').value = 0; $('#edBlur').value = 0;
+  edUpdatePreview();
+}
+function edToggleAuto(){
+  ED.auto = !ED.auto;
+  $('#edAutoBtn').classList.toggle('active', ED.auto);
+  edUpdatePreview();
+}
+function edRotate(){
+  ED.rot = (ED.rot + 90) % 360;
+  if(ED.cropOn) edToggleCrop();
+  edUpdatePreview();
+}
+function edToggleCrop(){
+  // The crop box is drawn over the unrotated picture.
+  if(!ED.cropOn && ED.rot){ toast('Save the rotation first, then crop'); return; }
+  ED.cropOn = !ED.cropOn;
+  $('#edCropBtn').classList.toggle('active', ED.cropOn);
+  $('#edCropLayer').classList.toggle('on', ED.cropOn);
+  $('#edCropPresets').classList.toggle('on', ED.cropOn);
+  if(!ED.cropOn) edClearCrop();
+}
+function edSetRatio(r, btn){
+  ED.ratio = r;
+  document.querySelectorAll('#edCropPresets .btn').forEach(b=> b.classList.remove('active'));
+  if(btn) btn.classList.add('active');
+}
+function edClearCrop(){
+  ED.crop = null;
+  $('#edCropBox').style.display = 'none';
+}
+function edUpdatePreview(){
+  const br = parseFloat($('#edBrightness').value);
+  const co = parseFloat($('#edContrast').value);
+  const sa = parseFloat($('#edSaturation').value);
+  const sh = parseFloat($('#edSharpness').value);
+  const wa = parseFloat($('#edWarmth').value);
+  const vi = parseFloat($('#edVignette').value);
+  const bl = parseFloat($('#edBlur').value);
+  $('#edValBrightness').textContent = br.toFixed(2);
+  $('#edValContrast').textContent = co.toFixed(2);
+  $('#edValSaturation').textContent = sa.toFixed(2);
+  $('#edValSharpness').textContent = sh.toFixed(2);
+  $('#edValWarmth').textContent = (wa>0?'+':'')+wa.toFixed(2);
+  $('#edValVignette').textContent = vi.toFixed(2);
+  $('#edValBlur').textContent = bl.toFixed(2);
+
+  const img = $('#edImg');
+  if(ED.comparing){
+    img.style.filter = 'none';
+    img.style.transform = 'none';
+    $('#edVig').style.background = 'none';
+    return;
+  }
+  const autoCo = ED.auto ? 1.12 : 1.0;
+  const warmthCss = wa > 0 ? ` sepia(${(wa*0.35).toFixed(2)}) saturate(${(1+wa*0.25).toFixed(2)})`
+                  : wa < 0 ? ` hue-rotate(${(wa*14).toFixed(1)}deg) saturate(${(1-wa*0.1).toFixed(2)})` : '';
+  img.style.filter = `brightness(${br}) contrast(${(co*autoCo).toFixed(2)}) saturate(${sa})${warmthCss}`;
+  img.style.transform = ED.rot ? `rotate(${ED.rot}deg)` : 'none';
+  $('#edVig').style.background = vi > 0
+    ? `radial-gradient(circle, rgba(0,0,0,0) 40%, rgba(0,0,0,${(vi*0.72).toFixed(2)}) 100%)` : 'none';
+}
+(()=>{
+  const cmp = $('#edCompare');
+  const startCmp = ()=>{ ED.comparing = true; edUpdatePreview(); };
+  const endCmp = ()=>{ ED.comparing = false; edUpdatePreview(); };
+  cmp.addEventListener('mousedown', startCmp);
+  cmp.addEventListener('mouseup', endCmp);
+  cmp.addEventListener('mouseleave', endCmp);
+  cmp.addEventListener('touchstart', e=>{ e.preventDefault(); startCmp(); });
+  cmp.addEventListener('touchend', endCmp);
+
+  const layer = $('#edCropLayer'), box = $('#edCropBox');
+  const clamp = (v,lo,hi)=> Math.max(lo, Math.min(hi, v));
+  const pt = e => {
+    const r = layer.getBoundingClientRect();
+    const cx = e.touches ? e.touches[0].clientX : e.clientX;
+    const cy = e.touches ? e.touches[0].clientY : e.clientY;
+    return { x: clamp((cx - r.left)/r.width, 0, 1), y: clamp((cy - r.top)/r.height, 0, 1), w: r.width, h: r.height };
+  };
+  const onDown = e => {
+    if(!ED.cropOn) return;
+    e.preventDefault();
+    ED.dragging = true;
+    ED.start = pt(e);
+    box.style.display = 'block';
+  };
+  const onMove = e => {
+    if(!ED.dragging || !ED.start) return;
+    const cur = pt(e);
+    let x1 = Math.min(ED.start.x, cur.x), y1 = Math.min(ED.start.y, cur.y);
+    let x2 = Math.max(ED.start.x, cur.x), y2 = Math.max(ED.start.y, cur.y);
+    if(ED.ratio > 0 && cur.w && cur.h){
+      const pw = (x2 - x1) * cur.w;
+      const ph = pw / ED.ratio;
+      y2 = clamp(y1 + ph / cur.h, y1 + 0.02, 1);
+    }
+    ED.crop = [x1, y1, x2, y2];
+    box.style.left = (x1*100)+'%'; box.style.top = (y1*100)+'%';
+    box.style.width = ((x2-x1)*100)+'%'; box.style.height = ((y2-y1)*100)+'%';
+  };
+  const onUp = () => { ED.dragging = false; };
+  layer.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  layer.addEventListener('touchstart', onDown);
+  window.addEventListener('touchmove', onMove);
+  window.addEventListener('touchend', onUp);
+})();
+
+async function edSave(saveCopy){
+  const m = ED.item; if(!m) return;
+  const body = {
+    brightness: parseFloat($('#edBrightness').value),
+    contrast: parseFloat($('#edContrast').value),
+    saturation: parseFloat($('#edSaturation').value),
+    sharpness: parseFloat($('#edSharpness').value),
+    warmth: parseFloat($('#edWarmth').value),
+    vignette: parseFloat($('#edVignette').value),
+    portrait_blur: parseFloat($('#edBlur').value),
+    auto_enhance: ED.auto,
+    rotate: ED.rot,
+    save_copy: !!saveCopy,
+  };
+  if(ED.crop){
+    const [x1,y1,x2,y2] = ED.crop;
+    if((x2-x1)>0.02 && (y2-y1)>0.02) body.crop_norm = [x1,y1,x2,y2];
+  }
+  $('#edSaveBtn').disabled = true; $('#edCopyBtn').disabled = true;
+  toast(body.portrait_blur > 0 ? 'Applying AI Portrait Blur…' : 'Saving…');
+  try{
+    const r = await api(`/api/media/${m.id}/edit`, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+    });
+    if(!r.ok){ toast('Save failed ('+r.status+')'); return; }
+    const d = await r.json();
+    if(saveCopy){
+      toast('Saved copy: '+d.name);
+      closeEditor();
+      reloadView();
+    }else{
+      m.edit_version = d.edit_version;
+      m.width = d.width; m.height = d.height;
+      const tile = $(`#grid .tile[data-id="${m.id}"] img`);
+      if(tile) tile.src = thumbUrl(m);
+      renderViewer();
+      toast('Saved (original backed up)');
+      closeEditor();
+    }
+  }catch(e){ toast('Save failed'); }
+  finally{ $('#edSaveBtn').disabled = false; $('#edCopyBtn').disabled = false; }
+}
+async function edRevert(){
+  const m = ED.item; if(!m) return;
+  if(!confirm('Revert this photo to the untouched original?')) return;
+  $('#edRevertBtn').disabled = true;
+  try{
+    const r = await api(`/api/media/${m.id}/revert`, {method:'POST'});
+    if(!r.ok){ toast('Revert failed'); return; }
+    const d = await r.json();
+    m.edit_version = d.edit_version;
+    m.width = d.width; m.height = d.height;
+    const tile = $(`#grid .tile[data-id="${m.id}"] img`);
+    if(tile) tile.src = thumbUrl(m);
+    renderViewer();
+    toast('Reverted to original');
+    closeEditor();
+  }catch(e){ toast('Revert failed'); }
+  finally{ $('#edRevertBtn').disabled = false; }
 }
 
 // ---------- Share ----------
@@ -1192,8 +1504,9 @@ async function uploadFiles(fileList){
   const fd = new FormData();
   files.forEach(f=> fd.append('file', f, f.name));
   toast(`Uploading ${files.length} file${files.length>1?'s':''}…`);
+  state.uploading = true;
   try{
-    const r = await fetch('/api/upload', {method:'POST', body:fd});
+    const r = await api('/api/upload', {method:'POST', body:fd});
     if(!r.ok) throw {status:r.status};
     const data = await r.json();
     const items = data.items||[];
@@ -1204,7 +1517,10 @@ async function uploadFiles(fileList){
     // Uploads live in their own album, so show them where they land.
     switchView('uploads');
   }catch(e){ toast('Upload failed ('+(e.status||e)+')'); }
-  $('#fileInput').value = '';
+  finally{
+    state.uploading = false;
+    $('#fileInput').value = '';
+  }
 }
 
 // drag-and-drop anywhere on the window
@@ -1246,7 +1562,7 @@ document.querySelector('main').addEventListener('scroll', ()=>{
 
 // ---------- infinite scroll ----------
 io = new IntersectionObserver(entries=>{
-  if(entries[0].isIntersecting && ['photos','favorites','videos','trash','unknown-photos','unknown-videos','uploads'].includes(state.view)) loadGrid(false);
+  if(entries[0].isIntersecting && ['photos','favorites','videos','trash','locked','unknown-photos','unknown-videos','uploads'].includes(state.view)) loadGrid(false);
 }, {rootMargin:'600px'});
 io.observe($('#sentinel'));
 

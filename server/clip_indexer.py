@@ -20,6 +20,8 @@ import open_clip
 import torch
 from PIL import Image, ImageOps
 
+import gpu
+
 try:
     import pillow_heif
 
@@ -53,7 +55,7 @@ def load_image(path: Path, preprocess) -> torch.Tensor | None:
 
 
 def index_all(conn: sqlite3.Connection) -> None:
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = gpu.torch_device(torch)
     print(f"[clip] device={device}")
     model, _, preprocess = open_clip.create_model_and_transforms(MODEL_NAME, pretrained=PRETRAINED)
     model = model.to(device).eval()
@@ -111,6 +113,7 @@ def index_all(conn: sqlite3.Connection) -> None:
                 flush=True,
             )
     flush_batch()
+    conn.commit()
     print(f"[clip] done in {time.time()-start:.1f}s")
 
 
@@ -124,10 +127,14 @@ def main() -> None:
     if not DB_PATH.exists():
         print(f"index db not found: {DB_PATH}")
         sys.exit(1)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    ensure_schema(conn)
-    index_all(conn)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
+        ensure_schema(conn)
+        index_all(conn)
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

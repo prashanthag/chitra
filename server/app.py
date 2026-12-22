@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import functools
 import hashlib
 import struct
 import io
@@ -13,6 +14,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -94,23 +96,27 @@ PREVIEW_SIZE = 2048
 
 def db() -> sqlite3.Connection:
     if "db" not in g:
-        conn = sqlite3.connect(DB_PATH)
+        conn = sqlite3.connect(DB_PATH, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
         g.db = conn
     return g.db
 
 
-def _add_column_if_missing(conn: sqlite3.Connection, table: str, col_def: str) -> None:
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, col_def: str) -> bool:
+    """True when the column was added now."""
     col_name = col_def.split()[0]
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     if any(r[1] == col_name for r in rows):
-        return
+        return False
     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
+    return True
 
 
 def init_db() -> None:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS media (
@@ -207,6 +213,10 @@ def init_db() -> None:
     # Quick content hash (see quick_hash): exact-copy detection that does not
     # depend on the file name. NULL until the backfill thread gets to a row.
     _add_column_if_missing(conn, "media", "content_hash TEXT")
+    # quick_hash of the file as the last edit left it. The backup in
+    # cache/originals belongs to this photo only while the file still has it.
+    if _add_column_if_missing(conn, "media", "edited_hash TEXT"):
+        conn.execute("UPDATE media SET edited_hash = content_hash WHERE edit_version > 0")
     # Video stream facts (ffprobe at index time): what /play needs to decide
     # whether a client can take the original or should get the transcode.
     _add_column_if_missing(conn, "media", "codec TEXT")
@@ -276,6 +286,19 @@ def init_db() -> None:
 
 def make_id(path: Path) -> str:
     return hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:16]
+
+
+def free_id(conn: sqlite3.Connection, path: Path) -> str:
+    """The id for a file at `path`: the one its row has, else make_id(path),
+    unless a photo that moved away from this path still carries that id."""
+    r = conn.execute("SELECT id FROM media WHERE path = ?", (str(path),)).fetchone()
+    if r:
+        return r[0]
+    mid, n = make_id(path), 0
+    while conn.execute("SELECT 1 FROM media WHERE id = ?", (mid,)).fetchone():
+        n += 1
+        mid = make_id(Path(f"{path}#{n}"))
+    return mid
 
 
 def classify(ext: str) -> str | None:
@@ -629,135 +652,159 @@ def scan_once() -> None:
         )
 
     print(f"[scan] starting at {MEDIA_ROOT}")
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000;")
     cur = conn.cursor()
 
-    # Build set of known paths so we can skip unchanged & detect deletes
-    cur.execute("SELECT path, mtime FROM media")
-    known: dict[str, float] = {r["path"]: r["mtime"] for r in cur.fetchall()}
-    seen: set[str] = set()
+    try:
+        # Build set of known paths so we can skip unchanged & detect deletes
+        cur.execute("SELECT path, mtime FROM media")
+        known: dict[str, float] = {r["path"]: r["mtime"] for r in cur.fetchall()}
+        seen: set[str] = set()
 
-    inserted = 0
-    updated = 0
-    batch: list[tuple] = []
-    BATCH_SIZE = 200
+        inserted = 0
+        updated = 0
+        batch: list[tuple] = []
+        BATCH_SIZE = 200
 
-    def flush():
-        nonlocal batch
-        if not batch:
-            return
-        cur.executemany(
-            """INSERT OR REPLACE INTO media
-               (id, path, name, kind, ext, mime, size, mtime, taken_at, width, height, album, lat, lng,
-                camera_make, camera_model, content_hash, codec, bitrate,
-                source_device, source_folder, uploaded, added_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                       (SELECT source_device FROM media WHERE id = ?),
-                       (SELECT source_folder FROM media WHERE id = ?),
-                       MAX(COALESCE((SELECT uploaded FROM media WHERE id = ?), 0), ?),
-                       COALESCE((SELECT added_at FROM media WHERE id = ?), ?))""",
-            batch,
+        def flush():
+            nonlocal batch
+            if not batch:
+                return
+            cur.executemany(
+                """INSERT INTO media
+                   (id, path, name, kind, ext, mime, size, mtime, taken_at, width, height, album, lat, lng,
+                    camera_make, camera_model, content_hash, codec, bitrate, uploaded, added_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(path) DO UPDATE SET
+                    name = excluded.name,
+                    kind = excluded.kind,
+                    ext = excluded.ext,
+                    mime = excluded.mime,
+                    size = excluded.size,
+                    mtime = excluded.mtime,
+                    taken_at = excluded.taken_at,
+                    width = excluded.width,
+                    height = excluded.height,
+                    album = excluded.album,
+                    lat = excluded.lat,
+                    lng = excluded.lng,
+                    camera_make = excluded.camera_make,
+                    camera_model = excluded.camera_model,
+                    content_hash = excluded.content_hash,
+                    codec = excluded.codec,
+                    bitrate = excluded.bitrate,
+                    uploaded = MAX(media.uploaded, excluded.uploaded)""",
+                batch,
+            )
+            conn.commit()
+            batch = []
+
+        for root, dirs, files in os.walk(MEDIA_ROOT):
+            # Skip hidden / system folders
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for fname in files:
+                if fname.startswith(".") or fname.startswith("._"):
+                    continue
+                ext = Path(fname).suffix.lower()
+                kind = classify(ext)
+                if not kind:
+                    continue
+                full = Path(root) / fname
+                try:
+                    st = full.stat()
+                except OSError:
+                    continue
+                spath = str(full)
+                seen.add(spath)
+                _scan_state["total_seen"] += 1
+                if spath in known and abs(known[spath] - st.st_mtime) < 1e-6:
+                    _scan_state["scanned"] += 1
+                    continue
+                mid = free_id(conn, full)
+                mime = mimetypes.guess_type(fname)[0]
+                rel = full.relative_to(MEDIA_ROOT)
+                album = rel.parts[0] if len(rel.parts) > 1 else "_root"
+                exif = extract_exif(full, kind)
+                taken = exif.get("taken_at")
+                lat = exif.get("lat")
+                lng = exif.get("lng")
+                cam_make = exif.get("make")
+                cam_model = exif.get("model")
+                width = height = None
+                if kind == "photo":
+                    try:
+                        with Image.open(full) as im:
+                            width, height = im.size
+                    except Exception:
+                        pass
+                else:
+                    width, height = exif.get("width"), exif.get("height")
+                batch.append(
+                    (
+                        mid,
+                        spath,
+                        fname,
+                        kind,
+                        ext,
+                        mime,
+                        st.st_size,
+                        st.st_mtime,
+                        taken,
+                        width,
+                        height,
+                        album,
+                        lat,
+                        lng,
+                        cam_make,
+                        cam_model,
+                        quick_hash_file(full),
+                        exif.get("codec"),
+                        exif.get("bitrate"),
+                        1 if album == "uploads" else 0,
+                        time.time(),
+                    )
+                )
+                _scan_state["scanned"] += 1
+                if spath in known:
+                    updated += 1
+                else:
+                    inserted += 1
+                if len(batch) >= BATCH_SIZE:
+                    flush()
+        flush()
+
+        # Prune deletes
+        deletes = [p for p in known.keys() if p not in seen]
+        if known and not seen:
+            # An unmounted disk leaves an empty mount point behind. Pruning
+            # would forget every lock, album and trash date.
+            print(f"[scan] no media files under {MEDIA_ROOT}; keeping the {len(known)} indexed items")
+            deletes = []
+        if deletes:
+            for p in deletes:
+                r = cur.execute("SELECT id FROM media WHERE path = ?", (p,)).fetchone()
+                if r:
+                    _set_aside_backup(r["id"])
+            cur.executemany("DELETE FROM media WHERE path = ?", [(p,) for p in deletes])
+            cur.execute("DELETE FROM album_media WHERE media_id NOT IN (SELECT id FROM media)")
+            # Favorites and people tags stay: the file may come back.
+            conn.commit()
+
+        cur.execute(
+            "INSERT OR REPLACE INTO scan_state (key, value) VALUES ('last_scan', ?)",
+            (str(time.time()),),
         )
         conn.commit()
-        batch = []
-
-    for root, dirs, files in os.walk(MEDIA_ROOT):
-        # Skip hidden / system folders
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for fname in files:
-            if fname.startswith(".") or fname.startswith("._"):
-                continue
-            ext = Path(fname).suffix.lower()
-            kind = classify(ext)
-            if not kind:
-                continue
-            full = Path(root) / fname
-            try:
-                st = full.stat()
-            except OSError:
-                continue
-            spath = str(full)
-            seen.add(spath)
-            _scan_state["total_seen"] += 1
-            if spath in known and abs(known[spath] - st.st_mtime) < 1e-6:
-                _scan_state["scanned"] += 1
-                continue
-            mid = make_id(full)
-            mime = mimetypes.guess_type(fname)[0]
-            rel = full.relative_to(MEDIA_ROOT)
-            album = rel.parts[0] if len(rel.parts) > 1 else "_root"
-            exif = extract_exif(full, kind)
-            taken = exif.get("taken_at")
-            lat = exif.get("lat")
-            lng = exif.get("lng")
-            cam_make = exif.get("make")
-            cam_model = exif.get("model")
-            width = height = None
-            if kind == "photo":
-                try:
-                    with Image.open(full) as im:
-                        width, height = im.size
-                except Exception:
-                    pass
-            else:
-                width, height = exif.get("width"), exif.get("height")
-            batch.append(
-                (
-                    mid,
-                    spath,
-                    fname,
-                    kind,
-                    ext,
-                    mime,
-                    st.st_size,
-                    st.st_mtime,
-                    taken,
-                    width,
-                    height,
-                    album,
-                    lat,
-                    lng,
-                    cam_make,
-                    cam_model,
-                    quick_hash_file(full),
-                    exif.get("codec"),
-                    exif.get("bitrate"),
-                    # A rescan of a changed file must not forget where an
-                    # upload came from, nor that it was one.
-                    mid, mid, mid, 1 if album == "uploads" else 0,
-                    mid,
-                    time.time(),
-                )
-            )
-            _scan_state["scanned"] += 1
-            if spath in known:
-                updated += 1
-            else:
-                inserted += 1
-            if len(batch) >= BATCH_SIZE:
-                flush()
-    flush()
-
-    # Prune deletes
-    deletes = [p for p in known.keys() if p not in seen]
-    if deletes:
-        cur.executemany("DELETE FROM media WHERE path = ?", [(p,) for p in deletes])
-        cur.execute("DELETE FROM album_media WHERE media_id NOT IN (SELECT id FROM media)")
-        conn.commit()
-
-    cur.execute(
-        "INSERT OR REPLACE INTO scan_state (key, value) VALUES ('last_scan', ?)",
-        (str(time.time()),),
-    )
-    conn.commit()
-    conn.close()
-    with _scan_lock:
-        _scan_state["running"] = False
-    print(
-        f"[scan] done: inserted={inserted} updated={updated} "
-        f"deleted={len(deletes)} total={_scan_state['total_seen']}"
-    )
+        print(
+            f"[scan] done: inserted={inserted} updated={updated} "
+            f"deleted={len(deletes)} total={_scan_state['total_seen']}"
+        )
+    finally:
+        conn.close()
+        with _scan_lock:
+            _scan_state["running"] = False
 
 
 def start_background_scan() -> None:
@@ -786,11 +833,14 @@ def auto_purge_trash(age_days: int = 60) -> None:
     for r in rows:
         try:
             p = Path(r["path"])
-            if p.exists():
-                p.unlink()
+            if not p.exists():
+                continue  # disk not mounted? If it is really gone, the next scan drops the row
+            p.unlink()
         except Exception as e:
             print(f"[purge] file delete failed {r['path']}: {e}")
+            continue  # still in the trash; tried again next time
         invalidate_thumbs(r["id"])
+        _remove_original_backup(r["id"])
         conn.execute("DELETE FROM album_media WHERE media_id = ?", (r["id"],))
         conn.execute("DELETE FROM media WHERE id = ?", (r["id"],))
     conn.commit()
@@ -848,15 +898,21 @@ def invalidate_thumbs(mid: str) -> None:
 
 
 def make_photo_thumb(src: Path, dst: Path, size: int = THUMB_SIZE, quality: int = 82) -> bool:
+    tmp = dst.with_name(f".{dst.name}.{threading.get_ident()}.tmp")
     try:
         with Image.open(src) as im:
             im = ImageOps.exif_transpose(im)
             im.thumbnail((size, size), Image.LANCZOS)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
-            im.save(dst, "JPEG", quality=quality, optimize=True)
+            im.save(tmp, "JPEG", quality=quality, optimize=True)
+        os.replace(tmp, dst)
         return True
     except Exception as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
         print(f"[thumb] photo failed {src}: {e}")
         return False
 
@@ -894,20 +950,37 @@ def make_video_thumb(src: Path, dst: Path, size: int = THUMB_SIZE) -> bool:
     """Extract a frame, seeking deeper if the early frames are black (common
     at the start of clips). Tries the GPU backend, falls back to CPU."""
     backends = [VIDEO_BACKEND] + ([gpu.CPU] if VIDEO_BACKEND != gpu.CPU else [])
+    tmp = dst.with_name(f".{dst.name}.{threading.get_ident()}.tmp.jpg")
+    best = dst.with_name(f".{dst.name}.{threading.get_ident()}.best.jpg")
     got = False
-    for seek in ("1", "5", "15", "0"):
-        for backend in backends:
+    try:
+        for seek in ("1", "5", "15", "0"):
+            frame_ok = False
+            for backend in backends:
+                try:
+                    cmd = _ffmpeg_thumb_cmd(src, tmp, seek, backend, size)
+                    r = subprocess.run(cmd, capture_output=True, timeout=12)
+                    if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+                        frame_ok = True
+                        break
+                except Exception as e:
+                    print(f"[thumb] video {src} ({backend}): {e}")
+            if frame_ok:
+                os.replace(tmp, best)
+                got = True
+                if _thumb_brightness(best) > 16:
+                    os.replace(best, dst)
+                    return True  # bright enough — keep it
+        if got and best.exists():
+            os.replace(best, dst)
+            return True
+        return False
+    finally:
+        for p in (tmp, best):
             try:
-                cmd = _ffmpeg_thumb_cmd(src, dst, seek, backend, size)
-                r = subprocess.run(cmd, capture_output=True, timeout=12)
-                if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
-                    got = True
-                    break
-            except Exception as e:
-                print(f"[thumb] video {src} ({backend}): {e}")
-        if got and _thumb_brightness(dst) > 16:
-            return True  # bright enough — keep it
-    return got
+                p.unlink()
+            except OSError:
+                pass
 
 
 _placeholder_bytes: bytes | None = None
@@ -1022,13 +1095,21 @@ def serve_with_range(path: Path, mime: str | None) -> Response:
     if not rng:
         return send_file(path, mimetype=mime, conditional=True)
     m = _RANGE_RE.match(rng)
-    if not m:
+    if not m or (not m.group(1) and not m.group(2)):
         return send_file(path, mimetype=mime, conditional=True)
-    start = int(m.group(1)) if m.group(1) else 0
-    end = int(m.group(2)) if m.group(2) else size - 1
-    end = min(end, size - 1)
-    if start > end:
-        return Response(status=416)
+    if not m.group(1) and m.group(2):
+        # Suffix byte range: bytes=-N means the last N bytes of the file.
+        suffix = int(m.group(2))
+        if suffix <= 0 or size == 0:
+            return Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+        start = max(0, size - suffix)
+        end = size - 1
+    else:
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else size - 1
+        end = min(end, size - 1)
+    if start > end or start >= size:
+        return Response(status=416, headers={"Content-Range": f"bytes */{size}"})
     length = end - start + 1
     resp = Response(
         _range_stream(path, start, end),
@@ -1147,7 +1228,7 @@ def _member_blocked(p: str, method: str) -> bool:
     if p in ("/api/media/batch_trash", "/api/media/batch_delete", "/api/media/batch_restore",
              "/api/media/move", "/api/uploads/organize", "/api/rescan"):
         return True
-    return p.endswith(("/trash", "/restore", "/edit", "/rotate"))
+    return p.endswith(("/trash", "/restore", "/edit", "/rotate", "/revert"))
 
 
 def _touches_locked(p: str) -> bool:
@@ -1225,7 +1306,15 @@ def login():
     db().commit()
     resp = jsonify({"ok": True, "token": tok, "user": {"id": u["id"], "name": u["name"], "role": u["role"]}})
     # Browsers: the cookie lets <img>/<video> requests authenticate too.
-    resp.set_cookie(SESSION_COOKIE, tok, max_age=365 * 24 * 3600, samesite="Lax", path="/")
+    resp.set_cookie(
+        SESSION_COOKIE,
+        tok,
+        max_age=365 * 24 * 3600,
+        httponly=True,
+        secure=request.is_secure,
+        samesite="Lax",
+        path="/",
+    )
     return resp
 
 
@@ -1461,7 +1550,8 @@ def _timing(resp):
         ms = (time.perf_counter() - t0) * 1000
         resp.headers["Server-Timing"] = f"app;dur={ms:.1f}"
         if LOG_REQUESTS:
-            print(f"[req] {request.method} {request.full_path.rstrip('?')} "
+            safe_path = re.sub(r"([?&]session=)[^&]*", r"\1REDACTED", request.full_path.rstrip("?"))
+            print(f"[req] {request.method} {safe_path} "
                   f"{resp.status_code} {ms:.1f}ms", flush=True)
     return resp
 
@@ -1763,14 +1853,15 @@ def _load_clip_index_locked():
         embs.append(np.frombuffer(r["clip_embedding"], dtype=np.float32))
     if not embs:
         return False
-    _clip_state["embs"] = np.stack(embs)
-    _clip_state["ids"] = ids
     device = gpu.torch_device(torch)
     model, _, _ = open_clip.create_model_and_transforms("ViT-B-32", pretrained="openai")
     model = model.to(device).eval()
+    _clip_state["ids"] = ids
     _clip_state["model"] = model
     _clip_state["tok"] = open_clip.get_tokenizer("ViT-B-32")
     _clip_state["device"] = device
+    # Publish embs last so the unlocked fast-path check never sees partial init.
+    _clip_state["embs"] = np.stack(embs)
     return True
 
 
@@ -1792,8 +1883,12 @@ def search_semantic():
         tf = tf / tf.norm(dim=-1, keepdim=True)
         tf_np = tf.cpu().to(torch.float32).numpy()[0]
     sims = _clip_state["embs"] @ tf_np  # (N,)
-    top_idx = np.argpartition(-sims, top_k)[:top_k]
-    top_idx = top_idx[np.argsort(-sims[top_idx])]
+    k = min(top_k, len(sims))
+    if k >= len(sims):
+        top_idx = np.argsort(-sims)
+    else:
+        top_idx = np.argpartition(-sims, k - 1)[:k]
+        top_idx = top_idx[np.argsort(-sims[top_idx])]
     top_ids = [_clip_state["ids"][i] for i in top_idx]
     # Hydrate full media rows in order
     placeholders = ",".join(["?"] * len(top_ids))
@@ -1847,12 +1942,23 @@ def _batch_ids() -> list[str]:
     return [str(i) for i in ids]
 
 
+def _batch_visible_sql() -> tuple[str, tuple]:
+    """Visibility filter for batch mutations: public items, plus the current
+    user's locked items only while their session is unlocked."""
+    u = current_user()
+    if u and session_unlocked():
+        return "(private_to IS NULL OR private_to = ?)", (u["id"],)
+    return "private_to IS NULL", ()
+
+
 @app.post("/api/media/batch_trash")
 def batch_trash():
     ids = _batch_ids()
     now = time.time()
+    vis_sql, vis_args = _batch_visible_sql()
     cur = db().executemany(
-        "UPDATE media SET trashed_at = ? WHERE id = ?", [(now, i) for i in ids]
+        f"UPDATE media SET trashed_at = ? WHERE id = ? AND {vis_sql}",
+        [(now, i, *vis_args) for i in ids],
     )
     db().commit()
     return jsonify({"ok": True, "count": cur.rowcount})
@@ -1861,8 +1967,10 @@ def batch_trash():
 @app.post("/api/media/batch_restore")
 def batch_restore():
     ids = _batch_ids()
+    vis_sql, vis_args = _batch_visible_sql()
     cur = db().executemany(
-        "UPDATE media SET trashed_at = NULL WHERE id = ?", [(i,) for i in ids]
+        f"UPDATE media SET trashed_at = NULL WHERE id = ? AND {vis_sql}",
+        [(i, *vis_args) for i in ids],
     )
     db().commit()
     return jsonify({"ok": True, "count": cur.rowcount})
@@ -1874,23 +1982,28 @@ def batch_delete():
     Only items already in the trash are eligible, so a stray call can't
     destroy live library files."""
     ids = _batch_ids()
+    vis_sql, vis_args = _batch_visible_sql()
     deleted = 0
     for mid in ids:
         r = db().execute(
-            "SELECT id, path FROM media WHERE id = ? AND trashed_at IS NOT NULL",
-            (mid,),
+            f"SELECT id, path FROM media WHERE id = ? AND trashed_at IS NOT NULL AND {vis_sql}",
+            (mid, *vis_args),
         ).fetchone()
         if not r:
             continue
         try:
             p = Path(r["path"])
-            if p.exists():
-                p.unlink()
+            if not p.exists():
+                continue  # disk not mounted? If it is really gone, the next scan drops the row
+            p.unlink()
         except Exception as e:
             print(f"[delete] file delete failed {r['path']}: {e}")
             continue
         invalidate_thumbs(r["id"])
+        _remove_original_backup(r["id"])
         db().execute("DELETE FROM album_media WHERE media_id = ?", (r["id"],))
+        db().execute("DELETE FROM favorites WHERE media_id = ?", (r["id"],))
+        db().execute("DELETE FROM person_media WHERE media_id = ?", (r["id"],))
         db().execute("DELETE FROM media WHERE id = ?", (r["id"],))
         deleted += 1
     db().commit()
@@ -1989,39 +2102,46 @@ def upload_media():
         # Save to a hidden staging folder first: where the file belongs
         # depends on its EXIF, which needs the bytes on disk.
         tmp = _free_dest(staging, f"{int(time.time() * 1000)}-{safe_name}")
-        f.save(tmp)
-        exif = extract_exif(tmp, kind)
-        taken = exif.get("taken_at")
-        width = height = None
-        if kind == "photo":
-            try:
-                with Image.open(tmp) as im:
-                    width, height = im.size
-            except Exception:
-                pass
-        else:
-            width, height = exif.get("width"), exif.get("height")
-        # Backup clients say which device and folder the file came from.
-        # A file with no camera in its EXIF (a download, a WhatsApp image, a
-        # screenshot) is filed under the phone it was backed up from, so the
-        # Cameras view has somewhere to put it.
-        device = (request.form.get("device") or "").strip()[:80] or None
-        device_make = (request.form.get("device_make") or "").strip()[:40] or None
-        folder = (request.form.get("folder") or "").strip()[:120] or None
-        cam_make, cam_model = exif.get("make"), exif.get("model")
-        if not cam_make and not cam_model and device:
-            cam_make, cam_model = device_make, device
-        # File it: into the library's camera/year/month scheme when the camera
-        # is known, else into today's uploads folder (hidden from the browse
-        # feeds until someone can say what it is).
-        sub = organized_dir(cam_make, cam_model, taken)
-        dest_dir = (MEDIA_ROOT / sub) if sub else upload_dir
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = _free_dest(dest_dir, safe_name)
-        tmp.rename(dest)
+        try:
+            f.save(tmp)
+            exif = extract_exif(tmp, kind)
+            taken = exif.get("taken_at")
+            width = height = None
+            if kind == "photo":
+                try:
+                    with Image.open(tmp) as im:
+                        width, height = im.size
+                except Exception:
+                    pass
+            else:
+                width, height = exif.get("width"), exif.get("height")
+            # Backup clients say which device and folder the file came from.
+            # A file with no camera in its EXIF (a download, a WhatsApp image, a
+            # screenshot) is filed under the phone it was backed up from, so the
+            # Cameras view has somewhere to put it.
+            device = (request.form.get("device") or "").strip()[:80] or None
+            device_make = (request.form.get("device_make") or "").strip()[:40] or None
+            folder = (request.form.get("folder") or "").strip()[:120] or None
+            cam_make, cam_model = exif.get("make"), exif.get("model")
+            if not cam_make and not cam_model and device:
+                cam_make, cam_model = device_make, device
+            # File it: into the library's camera/year/month scheme when the camera
+            # is known, else into today's uploads folder (hidden from the browse
+            # feeds until someone can say what it is).
+            sub = organized_dir(cam_make, cam_model, taken)
+            dest_dir = (MEDIA_ROOT / sub) if sub else upload_dir
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = _free_dest(dest_dir, safe_name)
+            tmp.rename(dest)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
         st = dest.stat()
-        mid = make_id(dest)
-        mime = mimetypes.guess_type(safe_name)[0]
+        mid = free_id(db(), dest)
+        mime = mimetypes.guess_type(dest.name)[0]
         rel = dest.relative_to(MEDIA_ROOT)
         album = rel.parts[0] if len(rel.parts) > 1 else "_root"
         db().execute(
@@ -2031,7 +2151,7 @@ def upload_media():
                 source_device, source_folder, uploaded, added_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)""",
             (
-                mid, str(dest), safe_name, kind, ext, mime,
+                mid, str(dest), dest.name, kind, ext, mime,
                 st.st_size, st.st_mtime, taken, width, height, album,
                 exif.get("lat"), exif.get("lng"), cam_make, cam_model,
                 chash or quick_hash_file(dest), exif.get("codec"), exif.get("bitrate"),
@@ -2307,18 +2427,19 @@ def share_view(token: str):
     ).fetchone()
     if not r:
         abort(404)
+    safe_tok = escape(token)
     if r["kind"] == "video":
-        body_html = f'<video controls autoplay src="/s/{token}/file"></video>'
+        body_html = f'<video controls autoplay src="/s/{safe_tok}/file"></video>'
     else:
-        body_html = f'<img src="/s/{token}/file" />'
+        body_html = f'<img src="/s/{safe_tok}/file" />'
     return (
         f"""<!doctype html><meta charset=utf-8>
-<title>{r['name']}</title>
+<title>{escape(r['name'])}</title>
 <style>body{{margin:0;background:#000;display:flex;align-items:center;justify-content:center;min-height:100vh}}
 img,video{{max-width:100vw;max-height:100vh;object-fit:contain}}</style>
 {body_html}""",
         200,
-        {"Content-Type": "text/html"},
+        {"Content-Type": "text/html", "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'"},
     )
 
 
@@ -2428,16 +2549,194 @@ def _edit_version(mid: str) -> int:
     r = db().execute("SELECT edit_version FROM media WHERE id = ?", (mid,)).fetchone()
     return int(r[0] or 0) if r else 0
 
+# Edits read the file, back it up and replace it: two at once would take the
+# first one's result for the original.
+_edit_lock = threading.Lock()
+
+
+def _one_edit_at_a_time(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _edit_lock:
+            return fn(*args, **kwargs)
+    return locked
+
+
+def _exif_upright(im: Image.Image) -> bytes | None:
+    """Return EXIF bytes with Orientation reset to 1 (normal) after pixels
+    have been physically transposed/rotated, so viewers never rotate twice.
+    `im` keeps its own value: exif_transpose still has to read it."""
+    try:
+        ex = im.getexif()
+        if not ex:
+            return None
+        orientation = ex.get(0x0112)
+        if orientation is None:
+            return ex.tobytes()
+        ex[0x0112] = 1
+        try:
+            return ex.tobytes()
+        finally:
+            ex[0x0112] = orientation
+    except Exception:
+        return None
+
+
+def _atomic_save_image(im: Image.Image, dst: Path, **save_kwargs) -> None:
+    tmp = dst.with_name(f".{dst.stem}.{threading.get_ident()}.tmp{dst.suffix}")
+    try:
+        im.save(tmp, **save_kwargs)
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _originals_dir() -> Path:
+    d = CACHE_DIR / "originals"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _find_original_backup(mid: str) -> Path | None:
+    d = CACHE_DIR / "originals"
+    if not d.exists():
+        return None
+    for p in d.glob(f"{mid}.*"):
+        if p.is_file():
+            return p
+    return None
+
+
+def _live_backup(row) -> Path | None:
+    """The backup of this photo's original, if its file is still what our last
+    edit wrote. Otherwise the file was replaced since, and the backup is of
+    another picture: reverting to it would destroy the current one."""
+    p = _find_original_backup(row["id"])
+    if p is None or not row["edited_hash"]:
+        return None
+    try:
+        return p if quick_hash_file(Path(row["path"])) == row["edited_hash"] else None
+    except OSError:
+        return None
+
+
+def _set_aside_backup(mid: str) -> None:
+    """Keep a backup that no longer belongs to `mid`, out of the way."""
+    p = _find_original_backup(mid)
+    if p is None:
+        return
+    d = _originals_dir() / "stale"
+    d.mkdir(exist_ok=True)
+    try:
+        p.rename(d / f"{p.stem}-{time.time_ns()}{p.suffix}")
+    except OSError as e:
+        print(f"[originals] could not set aside {p}: {e}")
+
+
+def _backup_original_once(row) -> Path:
+    """Snapshot the untouched original file before the first destructive edit
+    so the user can always Revert to Original."""
+    mid, src = row["id"], Path(row["path"])
+    existing = _live_backup(row)
+    if existing is not None:
+        return existing
+    _set_aside_backup(mid)
+    dst = _originals_dir() / f"{mid}{src.suffix.lower() or '.jpg'}"
+    tmp = dst.with_name(f".{dst.name}.{threading.get_ident()}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return dst
+
+
+def _remove_original_backup(mid: str) -> None:
+    p = _find_original_backup(mid)
+    if p is not None:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _apply_warmth(im: Image.Image, warmth: float) -> Image.Image:
+    """Color temperature shift: warmth in [-1, 1] (+ warmer/amber, - cooler/blue)."""
+    w = max(-1.0, min(1.0, float(warmth)))
+    if abs(w) < 1e-3:
+        return im
+    r_shift = int(round(w * 28))
+    g_shift = int(round(w * 6))
+    b_shift = int(round(-w * 28))
+    r_lut = [max(0, min(255, i + r_shift)) for i in range(256)]
+    g_lut = [max(0, min(255, i + g_shift)) for i in range(256)]
+    b_lut = [max(0, min(255, i + b_shift)) for i in range(256)]
+    return im.point(r_lut + g_lut + b_lut)
+
+
+def _apply_vignette(im: Image.Image, strength: float) -> Image.Image:
+    """Subtle radial edge darkening: strength in [0, 1]."""
+    s = max(0.0, min(1.0, float(strength)))
+    if s < 1e-3:
+        return im
+    import math
+
+    side = 192
+    half = (side - 1) / 2.0
+    vals = bytearray(side * side)
+    for y in range(side):
+        dy = (y - half) / half
+        for x in range(side):
+            dx = (x - half) / half
+            dist = math.sqrt(dx * dx + dy * dy) / math.sqrt(2.0)
+            # Smooth falloff from center (keep 255) to corners
+            fade = max(0.0, (dist - 0.35) / 0.65)
+            alpha = int(round(255 * (1.0 - s * 0.72 * (fade * fade))))
+            vals[y * side + x] = max(0, min(255, alpha))
+    mask = Image.frombytes("L", (side, side), bytes(vals)).resize(im.size, Image.BILINEAR)
+    dark = Image.new("RGB", im.size, (0, 0, 0))
+    return Image.composite(im, dark, mask)
+
+
+def _apply_portrait_blur(im: Image.Image, strength: float) -> Image.Image:
+    """Local AI background bokeh using rembg segmentation."""
+    from PIL import ImageFilter
+
+    s = max(0.0, min(1.0, float(strength)))
+    if s < 1e-3:
+        return im
+    matte = _person_matte(im)
+    radius = max(2.0, s * max(im.size) * 0.018)
+    blurred = im.filter(ImageFilter.GaussianBlur(radius=radius))
+    return Image.composite(im, blurred, matte)
+
+
 @app.post("/api/media/<mid>/edit")
+@_one_edit_at_a_time
 def edit_media(mid: str):
-    """Apply brightness/contrast/saturation/sharpness/auto + optional crop box.
+    """Non-destructive-backed photo editor (auto-backs up untouched original
+    before first in-place save, or saves a copy with save_copy=true).
     Body JSON params:
-      brightness: float 0..2 (1=no change)
-      contrast:   float 0..2
-      saturation: float 0..2
-      sharpness:  float 0..2
-      auto_enhance: bool
-      crop: [x1,y1,x2,y2] (in image pixels) — optional
+      brightness:    float 0..2 (1=no change)
+      contrast:      float 0..2
+      saturation:    float 0..2
+      sharpness:     float 0..2
+      warmth:        float -1..1 (0=no change)
+      vignette:      float 0..1  (0=no change)
+      portrait_blur: float 0..1  (0=no change; uses local rembg)
+      rotate:        int 0|90|180|270|-90
+      auto_enhance:  bool
+      crop:          [x1,y1,x2,y2] (in image pixels) — optional
+      crop_norm:     [x1,y1,x2,y2] as fractions 0..1 of the upright image
+      save_copy:     bool (save as a new file without modifying the original)
     """
     from PIL import ImageEnhance, ImageOps as PIO
 
@@ -2449,16 +2748,27 @@ def edit_media(mid: str):
     src = Path(r["path"])
     if not src.exists():
         abort(404)
-    body = request.json or {}
+    body = request.get_json(silent=True) or {}
+    save_copy = bool(body.get("save_copy"))
     try:
         with Image.open(src) as im:
-            exif = im.info.get("exif")
+            exif = _exif_upright(im)
             im = PIO.exif_transpose(im)
             if im.mode != "RGB":
                 im = im.convert("RGB")
+            rot = int(body.get("rotate") or 0) % 360
+            if rot in (90, 180, 270):
+                im = im.rotate(-rot, expand=True)
             crop = body.get("crop")
+            norm = body.get("crop_norm")
+            if norm and len(norm) == 4:
+                crop = [float(v) * (im.width, im.height)[i % 2] for i, v in enumerate(norm)]
             if crop and len(crop) == 4:
-                x1, y1, x2, y2 = (int(v) for v in crop)
+                x1, y1, x2, y2 = (int(round(float(v))) for v in crop)
+                x1 = max(0, min(im.width - 1, x1))
+                y1 = max(0, min(im.height - 1, y1))
+                x2 = max(x1 + 1, min(im.width, x2))
+                y2 = max(y1 + 1, min(im.height, y2))
                 im = im.crop((x1, y1, x2, y2))
             if body.get("auto_enhance"):
                 im = PIO.autocontrast(im, cutoff=1)
@@ -2471,30 +2781,110 @@ def edit_media(mid: str):
             ):
                 v = body.get(key)
                 if v is not None and float(v) != 1.0:
-                    im = factor_cls(im).enhance(float(v))
+                    im = factor_cls(im).enhance(max(0.0, min(3.0, float(v))))
+            if body.get("warmth"):
+                im = _apply_warmth(im, float(body["warmth"]))
+            if body.get("vignette"):
+                im = _apply_vignette(im, float(body["vignette"]))
+            if body.get("portrait_blur"):
+                try:
+                    im = _apply_portrait_blur(im, float(body["portrait_blur"]))
+                except Exception as pe:
+                    print(f"[edit] portrait_blur unavailable: {pe}")
+                    abort(503, "portrait blur unavailable (pip install rembg)")
+            out_ext = ".jpg" if src.suffix.lower() in (".heic", ".heif") else src.suffix.lower()
             save_kwargs: dict = {}
-            if exif and src.suffix.lower() in (".jpg", ".jpeg"):
+            if exif and out_ext in (".jpg", ".jpeg", ".png", ".webp"):
                 save_kwargs["exif"] = exif
-            if src.suffix.lower() in (".jpg", ".jpeg"):
+            if out_ext in (".jpg", ".jpeg"):
                 save_kwargs["quality"] = 92
                 save_kwargs["subsampling"] = 0
-            im.save(src, **save_kwargs)
             new_w, new_h = im.size
+            if save_copy:
+                dst = _free_dest(src.parent, f"{src.stem}_edited{out_ext}")
+                _atomic_save_image(im, dst, **save_kwargs)
+                st = dst.stat()
+                new_mid = free_id(db(), dst)
+                mime = mimetypes.guess_type(dst.name)[0]
+                rel = dst.relative_to(MEDIA_ROOT)
+                album = rel.parts[0] if len(rel.parts) > 1 else "_root"
+                db().execute(
+                    # A scan may have indexed the new file already.
+                    """INSERT INTO media
+                       (id, path, name, kind, ext, mime, size, mtime, taken_at, width, height, album,
+                        lat, lng, camera_make, camera_model, content_hash, private_to, added_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(path) DO UPDATE SET
+                        private_to = excluded.private_to, taken_at = excluded.taken_at""",
+                    (
+                        new_mid, str(dst), dst.name, "photo", out_ext, mime,
+                        st.st_size, st.st_mtime, r["taken_at"], new_w, new_h, album,
+                        r["lat"], r["lng"], r["camera_make"], r["camera_model"],
+                        quick_hash_file(dst), r["private_to"], time.time(),
+                    ),
+                )
+                db().commit()
+                return jsonify({"ok": True, "id": new_mid, "name": dst.name,
+                                "width": new_w, "height": new_h, "edit_version": 0, "copy": True})
+            _backup_original_once(r)
+            _atomic_save_image(im, src, **save_kwargs)
         invalidate_thumbs(mid)
+        st = src.stat()
+        new_hash = quick_hash_file(src)
         # Bump edit_version so clients can bust their cached image
         db().execute(
-            "UPDATE media SET width = ?, height = ?, mtime = ?, edit_version = edit_version + 1 WHERE id = ?",
-            (new_w, new_h, src.stat().st_mtime, mid),
+            "UPDATE media SET width = ?, height = ?, size = ?, mtime = ?, content_hash = ?, edited_hash = ?, edit_version = edit_version + 1 WHERE id = ?",
+            (new_w, new_h, st.st_size, st.st_mtime, new_hash, new_hash, mid),
         )
         db().commit()
         return jsonify({"ok": True, "width": new_w, "height": new_h,
-                        "edit_version": _edit_version(mid)})
+                        "edit_version": _edit_version(mid), "has_original": True})
     except Exception as e:
+        from werkzeug.exceptions import HTTPException
+        if isinstance(e, HTTPException):
+            raise
         print(f"[edit] failed: {e}")
-        abort(500, str(e))
+        abort(500, "edit failed")
+
+
+@app.post("/api/media/<mid>/revert")
+@_one_edit_at_a_time
+def revert_media(mid: str):
+    """Restore a previously edited/rotated photo from its untouched original
+    backup in cache/originals/."""
+    r = db().execute("SELECT * FROM media WHERE id = ?", (mid,)).fetchone()
+    if not r:
+        abort(404)
+    if r["kind"] != "photo":
+        abort(400, "revert only supports photos")
+    src = Path(r["path"])
+    backup = _live_backup(r)
+    if backup is None:
+        abort(404, "no original backup for this photo")
+    try:
+        tmp = src.with_name(f".{src.stem}.{threading.get_ident()}.revert{src.suffix}")
+        shutil.copy2(backup, tmp)
+        os.replace(tmp, src)
+        with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im)
+            new_w, new_h = im.size
+        invalidate_thumbs(mid)
+        st = src.stat()
+        db().execute(
+            "UPDATE media SET width = ?, height = ?, size = ?, mtime = ?, content_hash = ?, edited_hash = NULL, edit_version = edit_version + 1 WHERE id = ?",
+            (new_w, new_h, st.st_size, st.st_mtime, quick_hash_file(src), mid),
+        )
+        db().commit()
+        backup.unlink(missing_ok=True)  # only once the original is back in place
+        return jsonify({"ok": True, "width": new_w, "height": new_h,
+                        "edit_version": _edit_version(mid), "has_original": False})
+    except Exception as e:
+        print(f"[revert] failed: {e}")
+        abort(500, "revert failed")
 
 
 @app.post("/api/media/<mid>/rotate")
+@_one_edit_at_a_time
 def rotate_media(mid: str):
     """Lossless-ish rotation: PIL re-encode with EXIF preserved. Updates the
     original file, invalidates cached thumb, updates width/height in index."""
@@ -2503,7 +2893,11 @@ def rotate_media(mid: str):
         abort(404)
     if r["kind"] != "photo":
         abort(400, "rotation only supported for photos")
-    deg = int(request.args.get("degrees") or (request.json or {}).get("degrees", 90))
+    body = request.get_json(silent=True) or {}
+    try:
+        deg = int(request.args.get("degrees") or body.get("degrees", 90))
+    except (TypeError, ValueError):
+        abort(400, "degrees must be 90, 180, 270, or -90")
     if deg not in (90, 180, 270, -90):
         abort(400, "degrees must be 90, 180, 270, or -90")
     src = Path(r["path"])
@@ -2511,30 +2905,34 @@ def rotate_media(mid: str):
         abort(404)
     try:
         with Image.open(src) as im:
-            exif = im.info.get("exif")
+            exif = _exif_upright(im)
+            im = ImageOps.exif_transpose(im)
             rotated = im.rotate(-deg, expand=True)  # PIL rotates CCW; negate for clockwise
             save_kwargs: dict = {}
-            if exif:
+            if exif and src.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                 save_kwargs["exif"] = exif
             if src.suffix.lower() in (".jpg", ".jpeg"):
                 save_kwargs["quality"] = 95
                 save_kwargs["subsampling"] = 0
-            rotated.save(src, **save_kwargs)
+            _backup_original_once(r)
+            _atomic_save_image(rotated, src, **save_kwargs)
             new_w, new_h = rotated.size
         invalidate_thumbs(mid)
+        st = src.stat()
+        new_hash = quick_hash_file(src)
         # Bump edit_version exactly like edit_media: clients key the immutably
         # cached thumb URL on it, so without the bump every grid would keep
         # showing the pre-rotation tile until the browser cache expired.
         db().execute(
-            "UPDATE media SET width = ?, height = ?, mtime = ?, edit_version = edit_version + 1 WHERE id = ?",
-            (new_w, new_h, src.stat().st_mtime, mid),
+            "UPDATE media SET width = ?, height = ?, size = ?, mtime = ?, content_hash = ?, edited_hash = ?, edit_version = edit_version + 1 WHERE id = ?",
+            (new_w, new_h, st.st_size, st.st_mtime, new_hash, new_hash, mid),
         )
         db().commit()
         return jsonify({"ok": True, "width": new_w, "height": new_h,
-                        "edit_version": _edit_version(mid)})
+                        "edit_version": _edit_version(mid), "has_original": True})
     except Exception as e:
         print(f"[rotate] failed: {e}")
-        abort(500, str(e))
+        abort(500, "rotate failed")
 
 
 @app.post("/api/media/<mid>/favorite")
@@ -2686,7 +3084,7 @@ def create_user_album():
     if ids:
         db().executemany(
             "INSERT OR IGNORE INTO album_media (album_id, media_id, added_at) "
-            "SELECT ?, id, ? FROM media WHERE id = ?", [(aid, now, i) for i in ids])
+            "SELECT ?, id, ? FROM media WHERE id = ? AND private_to IS NULL", [(aid, now, i) for i in ids])
     db().commit()
     return jsonify({"ok": True, "album": _album_row(aid)})
 
@@ -2722,6 +3120,11 @@ def update_user_album(aid: int):
 @app.delete("/api/user_albums/<int:aid>")
 def delete_user_album(aid: int):
     """Deletes the album only; the photos stay where they are."""
+    a = _album_row(aid)
+    if not a:
+        abort(404)
+    if a.get("sealed"):
+        abort(401, "unlock the Locked folder first")
     db().execute("DELETE FROM album_media WHERE album_id = ?", (aid,))
     n = db().execute("DELETE FROM albums WHERE id = ?", (aid,)).rowcount
     db().commit()
@@ -2749,14 +3152,19 @@ def user_album_media(aid: int):
 
 @app.post("/api/user_albums/<int:aid>/items")
 def add_album_items(aid: int):
-    if not _album_row(aid):
+    a = _album_row(aid)
+    if not a:
         abort(404)
+    if a.get("sealed"):
+        abort(401, "unlock the Locked folder first")
     ids = _batch_ids()
     now = time.time()
+    vis_sql, vis_args = _batch_visible_sql()
     before = db().execute("SELECT COUNT(*) FROM album_media WHERE album_id = ?", (aid,)).fetchone()[0]
     db().executemany(
-        "INSERT OR IGNORE INTO album_media (album_id, media_id, added_at) "
-        "SELECT ?, id, ? FROM media WHERE id = ?", [(aid, now, i) for i in ids])
+        f"INSERT OR IGNORE INTO album_media (album_id, media_id, added_at) "
+        f"SELECT ?, id, ? FROM media WHERE id = ? AND {vis_sql}",
+        [(aid, now, i, *vis_args) for i in ids])
     after = db().execute("SELECT COUNT(*) FROM album_media WHERE album_id = ?", (aid,)).fetchone()[0]
     _touch_album(aid)
     db().commit()
@@ -2765,8 +3173,11 @@ def add_album_items(aid: int):
 
 @app.delete("/api/user_albums/<int:aid>/items")
 def remove_album_items(aid: int):
-    if not _album_row(aid):
+    a = _album_row(aid)
+    if not a:
         abort(404)
+    if a.get("sealed"):
+        abort(401, "unlock the Locked folder first")
     ids = _batch_ids()
     cur = db().executemany(
         "DELETE FROM album_media WHERE album_id = ? AND media_id = ?", [(aid, i) for i in ids])
@@ -2780,11 +3191,13 @@ def share_user_album(aid: int):
     """Mint (or return) the public link token for an album: /s/a/<token>."""
     import secrets
 
-    r = db().execute("SELECT share_token FROM albums WHERE id = ?", (aid,)).fetchone()
-    if not r:
+    a = _album_row(aid)
+    if not a:
         abort(404)
-    token = r["share_token"] or secrets.token_urlsafe(12)
-    if not r["share_token"]:
+    if a.get("locked"):
+        abort(400, "locked albums cannot be shared")
+    token = a.get("share_token") or secrets.token_urlsafe(12)
+    if not a.get("share_token"):
         db().execute("UPDATE albums SET share_token = ? WHERE id = ?", (token, aid))
         db().commit()
     return jsonify({"ok": True, "token": token, "url": f"/s/a/{token}"})
@@ -2792,6 +3205,9 @@ def share_user_album(aid: int):
 
 @app.delete("/api/user_albums/<int:aid>/share")
 def revoke_album_share(aid: int):
+    a = _album_row(aid)
+    if not a:
+        abort(404)
     db().execute("UPDATE albums SET share_token = NULL WHERE id = ?", (aid,))
     db().commit()
     return jsonify({"ok": True})
@@ -2947,6 +3363,7 @@ def media_meta(mid: str):
     if p.is_file():
         if d.get("kind") == "photo":
             d["exposure"] = _exposure_info(p)
+            d["has_original"] = _live_backup(r) is not None
         elif d.get("kind") == "video":
             d["video"] = _video_info(p)
     return jsonify(d)
@@ -3089,8 +3506,11 @@ def media_stream_mp4(mid: str):
     backends = [VIDEO_BACKEND] + ([gpu.CPU] if VIDEO_BACKEND != gpu.CPU else [])
 
     def gen():
+        import tempfile
+
         for backend in backends:
-            proc = subprocess.Popen(cmd_for(backend), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            err_file = tempfile.TemporaryFile()
+            proc = subprocess.Popen(cmd_for(backend), stdout=subprocess.PIPE, stderr=err_file)
             streamed = False
             try:
                 while True:
@@ -3104,12 +3524,25 @@ def media_stream_mp4(mid: str):
                     proc.kill()
                 except Exception:
                     pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                try:
+                    if proc.stdout:
+                        proc.stdout.close()
+                except Exception:
+                    pass
             if streamed:
+                err_file.close()
                 return
             try:
-                err = (proc.stderr.read() or b"").decode(errors="replace")
+                err_file.seek(0)
+                err = (err_file.read() or b"").decode(errors="replace")
             except Exception:
                 err = ""
+            finally:
+                err_file.close()
             app.logger.error("stream transcode (%s) produced no output for %s: %s",
                              backend, mid, err.strip()[-500:])
 
@@ -3144,10 +3577,11 @@ def media_full(mid: str):
 # ---------- Face clusters (populated by face_indexer.py) ----------
 
 
-def cluster_thumb_path(cid: int) -> Path:
+def cluster_thumb_path(cid: int, face_id: int) -> Path:
+    """One file per face: the cover changes when its photo is locked."""
     d = CACHE_DIR / "clusters"
     d.mkdir(exist_ok=True)
-    return d / f"{cid}.jpg"
+    return d / f"{cid}-{face_id}.jpg"
 
 
 @app.get("/api/clusters")
@@ -3191,10 +3625,8 @@ def _merge_clusters(src: int, dst: int) -> dict:
     conn.execute("DELETE FROM clusters WHERE id = ?", (src,))
     conn.commit()
     for cid in (src, dst):   # covers change: src is gone, dst may have a new rep face
-        try:
-            cluster_thumb_path(cid).unlink()
-        except FileNotFoundError:
-            pass
+        for p in (CACHE_DIR / "clusters").glob(f"{cid}-*.jpg"):
+            p.unlink(missing_ok=True)
     r = conn.execute("SELECT id, name, count FROM clusters WHERE id = ?", (dst,)).fetchone()
     return dict(r)
 
@@ -3248,18 +3680,27 @@ def cluster_media(cid: int):
 
 @app.get("/api/clusters/<int:cid>/thumb")
 def cluster_thumb(cid: int):
-    p = cluster_thumb_path(cid)
-    if p.exists() and p.stat().st_size > 0:
-        return send_file(p, mimetype="image/jpeg", conditional=True, max_age=3600)
+    # Only serve a public, non-trashed face crop so locked photos never leak.
     r = db().execute(
-        """SELECT f.bbox, m.path FROM clusters c
+        """SELECT f.id AS face_id, f.bbox, m.path FROM clusters c
            JOIN faces f ON f.id = c.rep_face_id
            JOIN media m ON m.id = f.media_id
-           WHERE c.id = ?""",
+           WHERE c.id = ? AND m.private_to IS NULL AND m.trashed_at IS NULL""",
         (cid,),
     ).fetchone()
     if not r:
+        r = db().execute(
+            """SELECT f.id AS face_id, f.bbox, m.path FROM faces f
+               JOIN media m ON m.id = f.media_id
+               WHERE f.cluster_id = ? AND m.private_to IS NULL AND m.trashed_at IS NULL
+               ORDER BY f.score DESC LIMIT 1""",
+            (cid,),
+        ).fetchone()
+    if not r:
         abort(404)
+    p = cluster_thumb_path(cid, r["face_id"])
+    if p.exists() and p.stat().st_size > 0:
+        return send_file(p, mimetype="image/jpeg", conditional=True, max_age=60)
     src = Path(r["path"])
     if not src.exists():
         abort(404)
@@ -3276,8 +3717,8 @@ def cluster_thumb(cid: int):
             y2 = min(h, y2 + dy)
             crop = im.crop((x1, y1, x2, y2))
             crop.thumbnail((256, 256), Image.LANCZOS)
-            crop.save(p, "JPEG", quality=82)
-        return send_file(p, mimetype="image/jpeg", conditional=True, max_age=3600)
+            _atomic_save_image(crop, p, format="JPEG", quality=82)
+        return send_file(p, mimetype="image/jpeg", conditional=True, max_age=60)
     except Exception as e:
         print(f"[cluster thumb] failed: {e}")
         abort(500)

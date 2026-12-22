@@ -10,15 +10,18 @@ Covers the behaviors (and past regressions) of the media API:
 
 Run:  cd server && ./.venv-mac/bin/python -m unittest discover tests -v
 """
+import importlib.util
 import io
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 
-TMP = tempfile.mkdtemp(prefix="chitra-test-")
+TMP = os.path.realpath(tempfile.mkdtemp(prefix="chitra-test-"))
 MEDIA = os.path.join(TMP, "media")
 CACHE = os.path.join(TMP, "cache")
 os.makedirs(os.path.join(MEDIA, "CameraX"))
@@ -445,6 +448,260 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(client.post("/api/media/move", json={"ids": [mid], "album": "Canon EOS 5D Mark IV"}).get_json()["moved"], 0)
 
 
+class ReusedPathTests(unittest.TestCase):
+    """SRV-1..SRV-5 (docs/bugs.md): ids come from paths, and a path can be
+    used again after its photo moved, was deleted or was replaced."""
+
+    def photo(self, name, color, size=(64, 64), album="Reuse", **kw):
+        path = Path(MEDIA) / album / name
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", size, color).save(path, "JPEG", **kw)
+        self.addCleanup(self.clean)
+        return path
+
+    def clean(self):
+        for d in ("Reuse", "Elsewhere"):
+            shutil.rmtree(os.path.join(MEDIA, d), ignore_errors=True)
+        chitra.scan_once()
+
+    def row(self, path):
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.row_factory = chitra.sqlite3.Row
+        r = conn.execute("SELECT * FROM media WHERE path = ?", (str(path),)).fetchone()
+        conn.close()
+        return r
+
+    def test_new_file_at_a_moved_photos_path(self):  # SRV-1
+        path = self.photo("a.jpg", (1, 2, 3))
+        chitra.scan_once()
+        mid = self.row(path)["id"]
+        self.assertEqual(client.post("/api/media/move", json={"ids": [mid], "album": "Elsewhere"}).get_json()["moved"], 1)
+        self.photo("a.jpg", (200, 2, 3))
+        later = self.photo("b.jpg", (9, 9, 9))
+        chitra.scan_once()
+        self.assertNotEqual(self.row(path)["id"], mid)
+        self.assertIsNotNone(self.row(later))
+        self.assertEqual(client.get(f"/api/media/{mid}").get_json()["album"], "Elsewhere")
+
+    def test_second_copy_after_the_first_moved(self):  # SRV-3
+        path = self.photo("a.jpg", (1, 2, 3))
+        chitra.scan_once()
+        mid = self.row(path)["id"]
+        first = client.post(f"/api/media/{mid}/edit", json={"warmth": 0.5, "save_copy": True}).get_json()
+        client.post("/api/media/move", json={"ids": [first["id"]], "album": "Elsewhere"})
+        second = client.post(f"/api/media/{mid}/edit", json={"warmth": -0.5, "save_copy": True}).get_json()
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(client.get(f"/api/media/{first['id']}").get_json()["album"], "Elsewhere")
+        self.assertEqual(client.get(f"/api/media/{second['id']}").get_json()["name"], second["name"])
+
+    def test_revert_never_brings_back_another_photo(self):  # SRV-2
+        for how in ("deleted", "replaced"):
+            with self.subTest(how):
+                path = self.photo("a.jpg", (1, 2, 3))
+                chitra.scan_once()
+                mid = self.row(path)["id"]
+                old = path.read_bytes()
+                self.assertEqual(client.post(f"/api/media/{mid}/rotate?degrees=90").status_code, 200)
+                if how == "deleted":
+                    path.unlink()
+                    chitra.scan_once()
+                self.photo("a.jpg", (200, 100, 3), size=(80, 40))
+                os.utime(path, (1_600_000_000, 1_600_000_000))
+                chitra.scan_once()
+                new = path.read_bytes()
+                mid = self.row(path)["id"]
+                self.assertFalse(client.get(f"/api/media/{mid}").get_json()["has_original"])
+                self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 404)
+                self.assertEqual(path.read_bytes(), new)
+                # Its own edit gets its own backup, twice edited or not.
+                client.post(f"/api/media/{mid}/edit", json={"warmth": 0.5})
+                client.post(f"/api/media/{mid}/edit", json={"warmth": 0.5})
+                self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 200)
+                self.assertEqual(path.read_bytes(), new)
+                # The earlier original is kept, not deleted.
+                stale = [p.read_bytes() for p in (chitra.CACHE_DIR / "originals").rglob("*.jpg")]
+                self.assertIn(old, stale)
+                self.clean()
+
+    def test_backups_from_before_the_check_still_revert(self):  # SRV-2
+        path = self.photo("a.jpg", (1, 2, 3))
+        chitra.scan_once()
+        original = path.read_bytes()
+        mid = self.row(path)["id"]
+        client.post(f"/api/media/{mid}/edit", json={"warmth": 0.5})
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute("ALTER TABLE media DROP COLUMN edited_hash")
+        conn.commit()
+        conn.close()
+        chitra.init_db()
+        self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 200)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_purge_removes_the_backup_and_keeps_what_it_cannot_delete(self):  # SRV-2
+        gone, stuck = self.photo("a.jpg", (1, 2, 3)), self.photo("b.jpg", (4, 5, 6))
+        chitra.scan_once()
+        ids = [self.row(p)["id"] for p in (gone, stuck)]
+        client.post(f"/api/media/{ids[0]}/edit", json={"warmth": 0.5})
+        client.post("/api/media/batch_trash", json={"ids": ids})
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute("UPDATE media SET trashed_at = 1 WHERE id IN (?, ?)", ids)
+        conn.commit()
+        conn.close()
+        unlink = Path.unlink
+
+        def fail_b(p, *a, **kw):
+            if p.name == "b.jpg":
+                raise PermissionError("test")
+            return unlink(p, *a, **kw)
+        with unittest.mock.patch.object(Path, "unlink", fail_b):
+            chitra.auto_purge_trash()
+        self.assertFalse(gone.exists())
+        self.assertIsNone(chitra._find_original_backup(ids[0]))
+        self.assertTrue(stuck.exists())
+        self.assertIsNotNone(self.row(stuck)["trashed_at"])
+
+    def test_unmounted_disk_forgets_nothing(self):  # SRV-4
+        path = self.photo("a.jpg", (1, 2, 3))
+        chitra.scan_once()
+        mid = self.row(path)["id"]
+        client.post(f"/api/media/{mid}/favorite")
+        self.addCleanup(lambda: client.post(f"/api/media/{mid}/favorite"))
+        away = MEDIA + "-away"
+        os.rename(MEDIA, away)
+        os.makedirs(MEDIA)
+        try:
+            chitra.scan_once()
+            self.assertIsNotNone(self.row(path))
+        finally:
+            os.rmdir(MEDIA)
+            os.rename(away, MEDIA)
+        # One folder gone for a while (a disk mounted inside the library).
+        hidden = os.path.join(MEDIA, ".Reuse")
+        os.rename(path.parent, hidden)
+        chitra.scan_once()
+        self.assertIsNone(self.row(path))
+        os.rename(hidden, path.parent)
+        chitra.scan_once()
+        self.assertIn("a.jpg", totals(favorites=1)[1])
+
+    def test_emptying_the_trash_without_the_disk_deletes_nothing(self):  # SRV-2, SRV-4
+        path = self.photo("a.jpg", (1, 2, 3))
+        chitra.scan_once()
+        mid = self.row(path)["id"]
+        original = path.read_bytes()
+        client.post(f"/api/media/{mid}/edit", json={"warmth": 0.5})
+        client.post("/api/media/batch_trash", json={"ids": [mid]})
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute("UPDATE media SET trashed_at = 1 WHERE id = ?", (mid,))
+        conn.commit()
+        conn.close()
+        away = MEDIA + "-away"
+        os.rename(MEDIA, away)
+        os.makedirs(MEDIA)
+        try:
+            chitra.auto_purge_trash()
+            self.assertIsNotNone(self.row(path))
+            r = client.post("/api/media/batch_delete", json={"ids": [mid]}).get_json()
+            self.assertEqual(r["count"], 0)
+        finally:
+            os.rmdir(MEDIA)
+            os.rename(away, MEDIA)
+        self.assertIsNotNone(self.row(path)["trashed_at"])
+        self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 200)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_overlapping_rotations_keep_the_original(self):  # SRV-2
+        path = self.photo("a.jpg", (1, 2, 3), size=(80, 40))
+        chitra.scan_once()
+        mid = self.row(path)["id"]
+        original = path.read_bytes()
+        backup, first = chitra._backup_original_once, threading.Event()
+
+        def slow_backup(row):
+            # The second request has read its row by the time the first saves.
+            if first.is_set():
+                time.sleep(0.4)
+            else:
+                first.set()
+                time.sleep(0.2)
+            return backup(row)
+        codes = []
+
+        def rotate():
+            codes.append(chitra.app.test_client().post(f"/api/media/{mid}/rotate?degrees=90").status_code)
+        with unittest.mock.patch.object(chitra, "_backup_original_once", slow_backup):
+            threads = [threading.Thread(target=rotate) for _ in range(2)]
+            threads[0].start()
+            first.wait(5)
+            threads[1].start()
+            for t in threads:
+                t.join()
+        self.assertEqual(codes, [200, 200])
+        with Image.open(path) as im:
+            self.assertEqual(im.size, (80, 40))  # both rotations took effect
+        self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 200)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_crop_by_fraction_uses_the_upright_picture(self):  # SRV-6
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        path = self.photo("a.jpg", (1, 2, 3), size=(400, 300), exif=exif.tobytes())
+        chitra.scan_once()
+        r = client.post(f"/api/media/{self.row(path)['id']}/edit", json={"crop_norm": [0, 0, 0.5, 1]}).get_json()
+        self.assertEqual((r["width"], r["height"]), (150, 400))
+
+    def test_portrait_photo_stays_upright_through_edit_and_rotate(self):  # SRV-7
+        # Stored lying down, red on its left: upright, the red is at the top.
+        im = Image.new("RGB", (400, 300), (0, 0, 250))
+        im.paste((250, 0, 0), (0, 0, 200, 300))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        for call, size, red_at in (("edit", (300, 400), (150, 50)), ("rotate", (400, 300), (350, 150))):
+            with self.subTest(call):
+                path = self.photo(f"{call}.jpg", (0, 0, 0))
+                im.save(path, "JPEG", exif=exif.tobytes())
+                chitra.scan_once()
+                r = client.post(f"/api/media/{self.row(path)['id']}/{call}", json={"contrast": 1.01})
+                self.assertEqual(r.status_code, 200)
+                with Image.open(path) as out:
+                    self.assertEqual(out.size, size)
+                    self.assertEqual(out.getexif().get(0x0112), 1)
+                    self.assertGreater(out.convert("RGB").getpixel(red_at)[0], 200)
+
+    def test_face_cover_changes_when_its_photo_is_locked(self):  # SRV-5
+        a, b = self.photo("a.jpg", (250, 0, 0)), self.photo("b.jpg", (0, 0, 250))
+        chitra.scan_once()
+        ids = [self.row(p)["id"] for p in (a, b)]
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute("CREATE TABLE IF NOT EXISTS clusters "
+                     "(id INTEGER PRIMARY KEY, name TEXT, count INTEGER, rep_face_id INTEGER, centroid BLOB)")
+        conn.execute("CREATE TABLE IF NOT EXISTS faces (id INTEGER PRIMARY KEY, media_id TEXT, bbox TEXT, "
+                     "score REAL, embedding BLOB, cluster_id INTEGER)")
+        for fid, mid in ((901, ids[0]), (902, ids[1])):
+            conn.execute("INSERT INTO faces (id, media_id, bbox, score, embedding, cluster_id) VALUES (?,?,?,?,?,?)",
+                         (fid, mid, "10,10,40,40", 0.9, b"", 90))
+        conn.execute("INSERT INTO clusters (id, name, count, rep_face_id) VALUES (90, NULL, 2, 901)")
+        conn.commit()
+
+        def drop():
+            c = chitra.sqlite3.connect(chitra.DB_PATH)
+            c.execute("DELETE FROM faces WHERE id IN (901, 902)")
+            c.execute("DELETE FROM clusters WHERE id = 90")
+            c.commit()
+            c.close()
+        self.addCleanup(drop)
+
+        def colour():
+            r = client.get("/api/clusters/90/thumb")
+            self.assertEqual(r.status_code, 200)
+            return Image.open(io.BytesIO(r.data)).convert("RGB").getpixel((5, 5))
+        self.assertGreater(colour()[0], 200)
+        conn.execute("UPDATE media SET private_to = 1 WHERE id = ?", (ids[0],))
+        conn.commit()
+        conn.close()
+        self.assertGreater(colour()[2], 200)
+
+
 class UploadFilingTests(unittest.TestCase):
     """Uploads with a known camera go into "<camera>/<YYYY>/<MM-Mon>/" like
     the rest of the library; unknown ones stay in uploads/."""
@@ -637,6 +894,7 @@ class VideoPlaybackTests(unittest.TestCase):
         self.assertEqual(sorted(out), ["audio", "video"])
 
 
+@unittest.skipUnless(importlib.util.find_spec("numpy") is not None, "numpy not installed")
 class ClusterMergeTests(unittest.TestCase):
     def _setup(self):
         import numpy as np
@@ -880,15 +1138,17 @@ class InfoPanelTests(unittest.TestCase):
         path = os.path.join(MEDIA, "CameraX", "exposed.jpg")
         exif = Image.Exif()
         exif[271] = "Nikon"
-        sub = exif.get_ifd(0x8769)
-        sub[33437] = 1.8          # FNumber
-        sub[33434] = 1 / 125      # ExposureTime
-        sub[34855] = 200          # ISO
-        sub[37386] = 26.0         # FocalLength
-        sub[41989] = 39           # FocalLengthIn35mmFilm
-        sub[42036] = "Nikkor 26mm"
-        sub[37380] = 0.3          # ExposureBiasValue
-        sub[37385] = 16           # Flash: did not fire
+        sub = {
+            33437: 1.8,           # FNumber
+            33434: 1 / 125,       # ExposureTime
+            34855: 200,           # ISO
+            37386: 26.0,          # FocalLength
+            41989: 39,            # FocalLengthIn35mmFilm
+            42036: "Nikkor 26mm",
+            37380: 0.3,           # ExposureBiasValue
+            37385: 16,            # Flash: did not fire
+        }
+        exif[0x8769] = sub
         Image.new("RGB", (64, 64), (9, 9, 9)).save(path, "JPEG", exif=exif.tobytes())
 
         def cleanup():
@@ -1545,3 +1805,104 @@ class ExifDateParsingTests(unittest.TestCase):
                              chitra.parse_exif_datetime("2014-10-10T21:15:25-07:00"))
             self.assertNotIn("taken_at", chitra.extract_exif(plain, "photo", mtime_fallback=False))
             self.assertIn("taken_at", chitra.extract_exif(plain, "photo"))
+
+
+class SecurityAndDataIntegrityTests(unittest.TestCase):
+    def test_share_view_escapes_filename_xss(self):
+        xss_name = "<img src=x onerror=alert(1)>.jpg"
+        path = os.path.join(MEDIA, "CameraX", xss_name)
+        make_jpeg(path)
+        self.addCleanup(lambda: (os.path.exists(path) and os.remove(path), chitra.scan_once()))
+        chitra.scan_once()
+        mid = id_of(xss_name)
+        tok = client.post(f"/api/media/{mid}/share").get_json()["token"]
+        r = client.get(f"/s/{tok}")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertNotIn("<img src=x onerror=alert(1)>", html)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertIn("Content-Security-Policy", r.headers)
+
+    def test_scan_once_preserves_private_and_metadata_on_mtime_change(self):
+        path = os.path.join(MEDIA, "CameraX", "rescan_keep.jpg")
+        make_jpeg(path)
+        self.addCleanup(lambda: (os.path.exists(path) and os.remove(path), chitra.scan_once()))
+        chitra.scan_once()
+        mid = id_of("rescan_keep.jpg")
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute(
+            "UPDATE media SET private_to = 42, archived = 1, edit_version = 7 WHERE id = ?",
+            (mid,),
+        )
+        conn.commit()
+        conn.close()
+        # Touch mtime so scan_once re-indexes the file.
+        st = os.stat(path)
+        os.utime(path, (st.st_atime, st.st_mtime + 10))
+        chitra.scan_once()
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.row_factory = chitra.sqlite3.Row
+        row = conn.execute("SELECT id, private_to, archived, edit_version FROM media WHERE id = ?", (mid,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["private_to"], 42)
+        self.assertEqual(row["archived"], 1)
+        self.assertEqual(row["edit_version"], 7)
+
+    def test_suffix_byte_range(self):
+        with chitra.app.test_request_context(headers={"Range": "bytes=-10"}):
+            p = Path(os.path.join(MEDIA, "CameraX", "one.jpg"))
+            raw = p.read_bytes()
+            resp = chitra.serve_with_range(p, "image/jpeg")
+            self.assertEqual(resp.status_code, 206)
+            self.assertEqual(b"".join(resp.response), raw[-10:])
+            self.assertEqual(resp.headers["Content-Range"], f"bytes {len(raw)-10}-{len(raw)-1}/{len(raw)}")
+        with chitra.app.test_request_context(headers={"Range": "bytes=999999999-"}):
+            p = Path(os.path.join(MEDIA, "CameraX", "one.jpg"))
+            resp = chitra.serve_with_range(p, "image/jpeg")
+            self.assertEqual(resp.status_code, 416)
+            self.assertIn("Content-Range", resp.headers)
+
+    def test_edit_backup_revert_and_save_copy(self):
+        path = os.path.join(MEDIA, "CameraX", "nondestructive.jpg")
+        Image.new("RGB", (120, 80), (90, 110, 130)).save(path, "JPEG")
+        self.addCleanup(lambda: (os.path.exists(path) and os.remove(path), chitra.scan_once()))
+        chitra.scan_once()
+        mid = id_of("nondestructive.jpg")
+        orig_bytes = Path(path).read_bytes()
+
+        # Before any edit, has_original is False and /revert returns 404.
+        self.assertFalse(client.get(f"/api/media/{mid}").get_json()["has_original"])
+        self.assertEqual(client.post(f"/api/media/{mid}/revert").status_code, 404)
+
+        # Save as copy leaves original untouched and creates a new indexed photo.
+        r_copy = client.post(f"/api/media/{mid}/edit", json={
+            "brightness": 1.2, "warmth": 0.4, "vignette": 0.3,
+            "crop": [10, 10, 90, 70], "save_copy": True,
+        })
+        self.assertEqual(r_copy.status_code, 200)
+        cj = r_copy.get_json()
+        self.assertTrue(cj["copy"])
+        self.assertEqual((cj["width"], cj["height"]), (80, 60))
+        copy_path = os.path.join(MEDIA, "CameraX", cj["name"])
+        self.addCleanup(lambda: (os.path.exists(copy_path) and os.remove(copy_path), chitra.scan_once()))
+        self.assertEqual(Path(path).read_bytes(), orig_bytes)
+        self.assertFalse(client.get(f"/api/media/{mid}").get_json()["has_original"])
+
+        # In-place edit backs up original automatically and bumps edit_version.
+        r_ed = client.post(f"/api/media/{mid}/edit", json={
+            "contrast": 1.3, "warmth": -0.3, "rotate": 90,
+        })
+        self.assertEqual(r_ed.status_code, 200)
+        ej = r_ed.get_json()
+        self.assertTrue(ej["has_original"])
+        self.assertEqual((ej["width"], ej["height"]), (80, 120))
+        self.assertTrue(client.get(f"/api/media/{mid}").get_json()["has_original"])
+
+        # Revert restores the exact untouched original bytes and dimensions.
+        r_rev = client.post(f"/api/media/{mid}/revert")
+        self.assertEqual(r_rev.status_code, 200)
+        rj = r_rev.get_json()
+        self.assertFalse(rj["has_original"])
+        self.assertEqual((rj["width"], rj["height"]), (120, 80))
+        self.assertEqual(Path(path).read_bytes(), orig_bytes)
