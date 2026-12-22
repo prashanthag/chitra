@@ -124,8 +124,19 @@ struct MediaPage: Codable {
         page = c.get(.page, 1)
         perPage = c.get(.perPage, 0)
         total = c.get(.total, 0)
-        items = c.get(.items, [])
+        // Row by row: decoding the array as a whole fell back to [] when a
+        // single row was bad, and the whole page came up empty.
+        items = (c.opt(.items) as [Lossy<MediaItem>]?)?.compactMap(\.value) ?? []
         q = c.opt(.q)
+    }
+}
+
+/// Decodes one element of an array without failing the array: a bad
+/// element becomes nil and is dropped by the caller.
+struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
     }
 }
 

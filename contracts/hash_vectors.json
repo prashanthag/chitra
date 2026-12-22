@@ -1,0 +1,65 @@
+{
+ "pattern": "byte[i] = (i*31 + (i>>8)*7) & 0xFF",
+ "vectors": [
+  {
+   "size": 0,
+   "hash": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+  },
+  {
+   "size": 1,
+   "hash": "e64cf59bfbcf3c5743ccd9eda3a811a7966689717a8499e5b1ef0cb1f33bf4b6"
+  },
+  {
+   "size": 12,
+   "hash": "512a9e5e11a1761a0222759cdfa7c9bca33eb260162c04a8f38b20a6b89104ef"
+  },
+  {
+   "size": 65535,
+   "hash": "b58f5deb966bbaacb05b7e324025c6cd9bf8a48d31346b49e03666c0570bfb0f"
+  },
+  {
+   "size": 65536,
+   "hash": "20cb550cfc6bcdefe49d5422a899fa985d056ed0ad6b990685487505f016b82b"
+  },
+  {
+   "size": 262143,
+   "hash": "48a8ec636c006c51f68019e5f9f4708d0abc944979d949230b3fb595bf7a3c60"
+  },
+  {
+   "size": 262144,
+   "hash": "c416f129f67f9c91e3c5a0e76c185131be1c9419696e1442a98940436552b2d8"
+  },
+  {
+   "size": 262145,
+   "hash": "1cdcb9ef38a9e8713ae4a46a4689acecfe9f34f7e0c2516b39abebad9dff3f9e"
+  },
+  {
+   "size": 262154,
+   "hash": "b4b2f76f2165ee566669dc9594eca13e4a3a26a069f550a7c6c74d8988c795a2"
+  },
+  {
+   "size": 300000,
+   "hash": "39251a6f7eb377862042029250ed93b72a9178c57a98c5677b0dd6e1c4566c39"
+  },
+  {
+   "size": 327679,
+   "hash": "d956b550b4e92fdb34d043723551f11d4492faa006b473210f583e112ff073fe"
+  },
+  {
+   "size": 327680,
+   "hash": "29d5b37a317cb4c1501e82f6cfde17b7550571a8347f79353b1f26fa41c7ce67"
+  },
+  {
+   "size": 327681,
+   "hash": "cccdfbf4453c9b147a31d3a034c6f7ebf90dba6ff6d069203af652834574bd85"
+  },
+  {
+   "size": 1048576,
+   "hash": "75b830b677934ededb5370b685caeb97ccf5efe12767a960eceb58b5bba0cd9b"
+  },
+  {
+   "size": 3145728,
+   "hash": "095187a432c9736d2e4d4fb29677ef087ec6298291471eff32a50770902e006c"
+  }
+ ]
+}

@@ -14,7 +14,9 @@
 <title>Chitra</title>
 <style>
   :root { color-scheme: dark; --bg:#0e0e10; --panel:#161619; --panel2:#1e1e22;
-          --line:#262629; --txt:#eee; --dim:#9a9aa2; --accent:#5b8cff; }
+          --line:#262629; --txt:#eee; --dim:#9a9aa2; --accent:#5b8cff;
+          /* Filled buttons carry white text: this shade keeps it above 4.5:1. */
+          --accent-strong:#3a6ae0; }
   * { box-sizing: border-box; }
   html,body { height:100%; }
   body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
@@ -32,7 +34,7 @@
   .btn { background:var(--panel2); color:var(--txt); border:1px solid var(--line);
          padding:7px 12px; border-radius:8px; cursor:pointer; font-size:13px; }
   .btn:hover { border-color:#3a3a40; }
-  .btn.accent { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.accent { background:var(--accent-strong); border-color:var(--accent-strong); color:#fff; }
 
   nav { grid-area:side; border-right:1px solid var(--line); background:var(--panel);
         padding:10px 8px; overflow:auto; }
@@ -42,7 +44,10 @@
   nav .item.active { background:var(--panel2); color:var(--txt); font-weight:600; }
   nav .item .ic { width:18px; text-align:center; }
   nav .sep { height:1px; background:var(--line); margin:8px 6px; }
-  nav .label { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:#67676f; padding:8px 12px 4px; }
+  nav .label { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:#8e8e98; padding:8px 12px 4px; }
+  /* Keyboard users see where they are. */
+  .tile:focus-visible, .card:focus-visible, nav .item:focus-visible, .prow:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px; }
 
   main { grid-area:main; overflow:auto; position:relative; }
   #searchbar { display:none; padding:14px 18px 0; }
@@ -70,7 +75,7 @@
           background:rgba(0,0,0,.45); border:2px solid #fff; color:transparent; font-size:13px;
           line-height:18px; text-align:center; cursor:pointer; opacity:0; transition:opacity .15s; z-index:2; }
   .tile:hover .sel, #grid.selecting .tile .sel { opacity:1; }
-  .tile.selected .sel { background:var(--accent); border-color:var(--accent); color:#fff; opacity:1; }
+  .tile.selected .sel { background:var(--accent-strong); border-color:var(--accent-strong); color:#fff; opacity:1; }
   .tile.selected img { transform:scale(.86); border-radius:10px; }
 
   /* selection action bar */
@@ -100,7 +105,11 @@
   #viewer.on { display:flex; align-items:center; justify-content:center; }
   #viewer .stage { max-width:100vw; max-height:100vh; display:flex; align-items:center; justify-content:center; }
   #viewer img, #viewer video { max-width:94vw; max-height:88vh; border-radius:6px; }
-  #viewer .top { position:absolute; top:0; left:0; right:0; display:flex; gap:10px; align-items:center;
+  /* Zoom: transform-origin 0 0, so translate is the top-left corner's offset. */
+  #stage img { transform-origin:0 0; transition:transform .12s ease-out; cursor:zoom-in; touch-action:none; user-select:none; }
+  #stage img.zoomed { cursor:grab; border-radius:0; }
+  #stage img.panning { cursor:grabbing; transition:none; }
+  #viewer .top { position:absolute; top:0; left:0; right:0; display:flex; flex-wrap:wrap; gap:10px; align-items:center;
           padding:14px 18px; background:linear-gradient(rgba(0,0,0,.6), transparent); }
   #viewer .top .grow { margin-left:auto; }
   #viewer .nav-arrow { position:absolute; top:50%; transform:translateY(-50%); font-size:40px;
@@ -221,25 +230,25 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
   </header>
 
   <nav id="nav">
-    <div class="item active" data-view="photos"><span class="ic">▦</span> Photos</div>
-    <div class="item" data-view="search"><span class="ic">⌕</span> Search</div>
-    <div class="item" data-view="favorites"><span class="ic">★</span> Favorites</div>
+    <div class="item active" data-view="photos" tabindex="0" role="button"><span class="ic">▦</span> Photos</div>
+    <div class="item" data-view="search" tabindex="0" role="button"><span class="ic">⌕</span> Search</div>
+    <div class="item" data-view="favorites" tabindex="0" role="button"><span class="ic">★</span> Favorites</div>
     <div class="sep"></div>
     <div class="label">Library</div>
-    <div class="item" data-view="people"><span class="ic">☺</span> People</div>
-    <div class="item" data-view="albums"><span class="ic">▤</span> Albums</div>
-    <div class="item" data-view="cameras"><span class="ic">▣</span> Cameras</div>
-    <div class="item" data-view="videos"><span class="ic">▷</span> Videos</div>
-    <div class="item" data-view="uploads"><span class="ic">⇪</span> Recently uploaded</div>
+    <div class="item" data-view="people" tabindex="0" role="button"><span class="ic">☺</span> People</div>
+    <div class="item" data-view="albums" tabindex="0" role="button"><span class="ic">▤</span> Albums</div>
+    <div class="item" data-view="cameras" tabindex="0" role="button"><span class="ic">▣</span> Cameras</div>
+    <div class="item" data-view="videos" tabindex="0" role="button"><span class="ic">▷</span> Videos</div>
+    <div class="item" data-view="uploads" tabindex="0" role="button"><span class="ic">⇪</span> Recently uploaded</div>
     <div class="sep"></div>
     <div class="label">Unknown date</div>
-    <div class="item" data-view="unknown-photos"><span class="ic">▦</span> Photos</div>
-    <div class="item" data-view="unknown-videos"><span class="ic">▷</span> Videos</div>
+    <div class="item" data-view="unknown-photos" tabindex="0" role="button"><span class="ic">▦</span> Photos</div>
+    <div class="item" data-view="unknown-videos" tabindex="0" role="button"><span class="ic">▷</span> Videos</div>
     <div class="sep"></div>
-    <div class="item" data-view="locked"><span class="ic">🔒</span> Locked</div>
-    <div class="item" data-view="trash"><span class="ic">🗑</span> Trash</div>
+    <div class="item" data-view="locked" tabindex="0" role="button"><span class="ic">🔒</span> Locked</div>
+    <div class="item" data-view="trash" tabindex="0" role="button"><span class="ic">🗑</span> Trash</div>
     <div class="sep"></div>
-    <div class="item" id="navAccount" onclick="openAccount()"><span class="ic">👤</span> <span id="accountLabel">Account</span></div>
+    <div class="item" id="navAccount" tabindex="0" role="button" onclick="openAccount()"><span class="ic">👤</span> <span id="accountLabel">Account</span></div>
   </nav>
 
   <main id="main">
@@ -274,6 +283,7 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
     <button class="iconbtn editonly" id="vEdit" title="Edit photo" onclick="openEditor()">✎</button>
     <button class="iconbtn" id="vId" title="ID / passport photo (white background)" onclick="idPhotoCurrent()">🪪</button>
     <button class="iconbtn" id="vShare" title="Share" onclick="shareCurrent()">⤴</button>
+    <button class="iconbtn" id="vDownload" title="Download" onclick="downloadCurrent()">⤓</button>
     <button class="iconbtn" id="vAlbum" title="Add to album" onclick="openAlbumPicker([curItem().id])">⊞</button>
     <button class="iconbtn" id="vLock" title="Move to Locked folder" onclick="lockCurrent()">🔒</button>
     <button class="iconbtn" id="vMove" title="Move to another folder" onclick="moveItems([curItem().id])">⇢</button>
@@ -316,6 +326,21 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
     <p class="hint" id="pwHint"></p>
     <div class="pwrow"><input id="pwInput" type="password" autocomplete="off" /><button class="eye" type="button" title="Show password" onclick="toggleEye('pwInput', this)">👁</button></div>
     <div class="row"><button class="btn accent" id="pwOk">OK</button><button class="btn" id="pwCancel">Cancel</button><span class="err" id="pwErr"></span></div>
+  </div>
+</div>
+<div id="sharepop" class="modal">
+  <div class="box">
+    <h3>Share</h3>
+    <p class="hint" id="shareHint"></p>
+    <button class="btn accent" id="shareAppBtn" onclick="shareToApp()">Share to app…</button>
+    <div class="row" id="shareApps">
+      <button class="btn" onclick="shareVia('whatsapp')">WhatsApp</button>
+      <button class="btn" onclick="shareVia('email')">Email</button>
+      <button class="btn" onclick="shareVia('messages')">Messages</button>
+    </div>
+    <button class="btn" id="shareImgBtn" onclick="shareCopyImage()">Copy image</button>
+    <button class="btn" id="shareLinkBtn" onclick="shareCopyLink()">Copy link</button>
+    <div class="row"><button class="btn" onclick="$('#sharepop').classList.remove('on')">Close</button><span class="err" id="shareErr"></span></div>
   </div>
 </div>
 <div id="accountpop">
@@ -388,8 +413,11 @@ const api = async (p, o) => {
   const r = await fetch(p, o);
   if(r.status===403 && !canDelete()) toast('Members cannot delete or change files: ask an admin');
   if(r.status===401 && !p.startsWith('/api/login')){
-    // Signed in but refused: the Locked folder wants the password again.
-    if(AUTH.user || p.includes('locked=1') || p.startsWith('/api/media/unlock')) { await unlockPrompt(); }
+    // Either the session is gone (signed out, password changed or account
+    // deleted elsewhere) or locked content wants the password again: ask
+    // the server which before choosing the prompt.
+    if(AUTH.user) await refreshAuth();
+    if(AUTH.user) await unlockPrompt();
     else showLogin();
   }
   return r;
@@ -502,14 +530,13 @@ async function openAccount(){
     let users=[]; if(AUTH.user.role==='admin'){ try{ users = await getJSON('/api/users'); }catch(e){} }
     body.innerHTML = `<div>Signed in as <b>${esc(AUTH.user.name)}</b> <span class="muted">(${esc(AUTH.user.role)})</span> · <a href="#" onclick="logout();return false">sign out</a> · <a href="#" onclick="changePassword();return false">change password</a></div>`
       + (AUTH.user.role==='admin'? `<div style="margin-top:10px;font-weight:600">Users</div>` + users.map(u=>
-          `<div class="urow">${esc(u.name)} <span class="role">${esc(u.role)}</span>${u.id!==AUTH.user.id? `<span class="del" title="Delete" data-uid="${u.id}" data-uname="${esc(u.name)}">✕</span>`:''}</div>`).join('')
+          `<div class="urow">${esc(u.name)} <span class="role">${esc(u.role)}</span>${u.id!==AUTH.user.id? `<span class="del" title="Delete" role="button" tabindex="0" data-uid="${u.id}" data-uname="${esc(u.name)}">✕</span>`:''}</div>`).join('')
         + `<div class="newrow"><input id="nuName" placeholder="Name"/><span class="pwrow" style="flex:1"><input id="nuPw" type="password" placeholder="Password"/><button class="eye" type="button" onclick="toggleEye('nuPw', this)">👁</button></span>
            <select id="nuRole"><option value="member">member</option><option value="admin">admin</option></select>
            <button class="btn accent" onclick="createUser(false)">Add</button></div>` : '');
-    body.querySelectorAll('.del[data-uid]').forEach(el=>{
-      el.addEventListener('click', ()=> deleteUser(Number(el.dataset.uid), el.dataset.uname));
-    });
   }
+  body.querySelectorAll('.del[data-uid]').forEach(el=>
+    el.addEventListener('click', ()=> deleteUser(parseInt(el.dataset.uid, 10), el.dataset.uname)));
   pop.classList.add('on');
 }
 async function createUser(first){
@@ -543,10 +570,35 @@ let io;
 let CLIP_OK = false;  // is smart (CLIP) search available? set from /api/health
 
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('on'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('on'),1800); }
+// A failed request that nothing else handled: say so instead of failing
+// silently. 401 and 403 already got their prompt or message in api().
+window.addEventListener('unhandledrejection', e=>{
+  const err = e.reason || {};
+  if(err instanceof TypeError && /fetch/i.test(err.message)){ e.preventDefault(); toast("Can't reach the server"); return; }
+  if(err.status === undefined) return;
+  e.preventDefault();
+  if(err.status===401 || err.status===403) return;
+  if(err.status===404){
+    // Locked, deleted or trashed by someone else since this view loaded.
+    toast('That item is no longer available');
+    if($('#viewer').classList.contains('on')) closeViewer();
+    reloadView();
+    return;
+  }
+  toast('Something went wrong ('+err.status+')');
+});
 
 // ---------- navigation ----------
+// Only entries that name a view switch views: "Account" opens a panel, and
+// switchView(undefined) used to leave the grid broken behind it.
 document.querySelectorAll('#nav .item[data-view]').forEach(el=>{
   el.addEventListener('click', ()=> switchView(el.dataset.view));
+});
+// Keyboard: Enter or Space activates whatever looks and acts like a button.
+document.addEventListener('keydown', e=>{
+  if((e.key==='Enter' || e.key===' ') && e.target.matches && e.target.matches('.tile, .card, #nav .item, .prow')){
+    e.preventDefault(); e.target.click();
+  }
 });
 function setActive(view){
   document.querySelectorAll('#nav .item').forEach(el=> el.classList.toggle('active', el.dataset.view===view));
@@ -568,7 +620,15 @@ function switchView(view, params, fromPop){
   $('#status').textContent='';
   if(view==='locked'){
     // Password every time the Locked folder is opened, unlocked session or not.
-    unlockPrompt().then(ok=>{ if(ok){ loadGrid(true); armIdleLock(); } else switchView('photos'); });
+    // Hold paging until the password is in: the scroll observer would
+    // otherwise fetch the locked list, get a 401 and open a second prompt
+    // that wipes what is being typed.
+    state.done = true;
+    const gen = state.gen;
+    unlockPrompt().then(ok=>{
+      if(gen !== state.gen) return;              // the user went elsewhere meanwhile
+      if(ok){ state.done = false; loadGrid(true); armIdleLock(); } else switchView('photos');
+    });
     return;
   }
   if(view==='people'){ loadPeople(); return; }
@@ -626,7 +686,7 @@ function tileHTML(m, idx){
   const ts = (state.view==='uploads' ? m.added_at : m.taken_at) || '';
   // The ~1 KB 32px tier paints the tile's colour and shape immediately; the
   // real thumb (lazy) covers it when it lands.
-  return `<div class="tile${on}" data-idx="${idx}" data-id="${esc(m.id)}" data-ts="${ts}" style="background-image:url('${thumbUrl(m,32)}')">
+  return `<div class="tile${on}" tabindex="0" role="button" aria-label="${esc(m.name)}" data-idx="${idx}" data-id="${esc(m.id)}" data-ts="${ts}" style="background-image:url('${thumbUrl(m,32)}')">
     <img loading="lazy" src="${thumbUrl(m, gridThumbW())}" alt="${esc(m.name)}"/><span class="sel">✓</span>${fav}${badge}</div>`;
 }
 // Versioned thumb URL: the server marks it immutable, so a reload never
@@ -707,6 +767,8 @@ function markTiles(){
 }
 function clearSel(){ state.sel.clear(); markTiles(); updateSelBar(); }
 async function selectAll(){
+  // Albums, search results and people show their whole list at once, and
+  // /api/media knows nothing of them: paging it here selected the library.
   if(['collection','ualbum','search'].includes(state.view)){
     state.items.forEach(m=> state.sel.add(m.id));
   }else{
@@ -757,20 +819,22 @@ async function bulkDelete(){
 // ---------- People ----------
 async function loadPeople(){
   $('#grid').style.display='none'; $('#cards').style.display='grid'; $('#status').textContent='Loading people…';
+  const gen = state.gen;
   let clusters=[], persons=[];
   try{ clusters = await getJSON('/api/clusters'); }catch(e){}
   try{ persons = await getJSON('/api/persons'); }catch(e){}
+  if(gen !== state.gen) return;   // the user went elsewhere meanwhile
   const cards = [];
   persons.filter(p=>p.count>0).forEach(p=>{
-    cards.push(`<div class="card" data-pid="${p.id}" data-pname="${esc(p.name)}">
+    cards.push(`<div class="card" tabindex="0" role="button" data-pid="${p.id}" data-pname="${esc(p.name)}">
       <div class="av" style="display:flex;align-items:center;justify-content:center;font-size:34px;color:#67676f">☺</div>
       <div class="nm">${esc(p.name)}</div><div class="ct">${p.count} photos</div></div>`);
   });
   clusters.forEach(c=>{
     const named = !!(c.name && c.name.trim());
     const label = named? esc(c.name) : 'Unnamed';
-    cards.push(`<div class="card" data-cid="${c.id}" data-cname="${named? esc(c.name) : ''}">
-      <img class="av" loading="lazy" src="/api/clusters/${c.id}/thumb"/>
+    cards.push(`<div class="card" tabindex="0" role="button" data-cid="${c.id}" data-cname="${named? esc(c.name) : ''}">
+      <img class="av" loading="lazy" src="/api/clusters/${c.id}/thumb" alt="${label}"/>
       <div class="nm">${label}</div><div class="ct">${c.count} faces · <a href="#" class="rn" data-rn="${c.id}">${named? 'rename' : 'name this person'}</a></div></div>`);
   });
   $('#cards').innerHTML = cards.join('');
@@ -787,12 +851,15 @@ async function openCluster(cid, name){
   // An already-named group opens straight to its photos; only an unnamed one
   // asks for a name, and even then blank just views it.
   if(!name){ return renameCluster(cid, ''); }
+  const gen = state.gen;
   const items = await getJSON(`/api/clusters/${cid}/media`);
+  if(gen !== state.gen) return;
   showCollection(name, items);
 }
 async function renameCluster(cid, current){
   const name = prompt('Name this person (blank just views the photos):', current || '');
   if(name === null){ return; }               // cancelled - do nothing at all
+  const gen = state.gen;
   const clean = name.trim();
   if(clean && clean !== current){
     const post = body => api(`/api/clusters/${cid}/name`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -811,18 +878,23 @@ async function renameCluster(cid, current){
     }else toast('Saved name');
   }
   const items = await getJSON(`/api/clusters/${cid}/media`);
+  if(gen !== state.gen) return;
   showCollection(clean || current || 'Person', items);
 }
 async function openPerson(pid, name){
+  const gen = state.gen;
   const items = await getJSON(`/api/persons/${pid}/media`);
+  if(gen !== state.gen) return;
   showCollection(name, items);
 }
 
 // ---------- Albums ----------
 async function loadAlbums(){
   $('#grid').style.display='none'; $('#cards').style.display='grid'; $('#status').textContent='Loading albums…';
+  const gen = state.gen;
   let albums=[], mine=[];
   try{ [mine, albums] = await Promise.all([getJSON('/api/user_albums'), getJSON('/api/albums')]); }catch(e){}
+  if(gen !== state.gen) return;
   // "My albums" are the manual ones (any photo, any folder); "Folders" are
   // the directories under the library root, read-only.
   const mineHtml = mine.map(a=>{
@@ -831,27 +903,27 @@ async function loadAlbums(){
     const cover = a.locked
       ? `<div class="sq" style="display:flex;align-items:center;justify-content:center;font-size:30px;background:#000;color:#8a8a92">🔒</div>`
       : a.cover
-      ? `<img class="sq" loading="lazy" src="/api/media/${a.cover}/thumb"/>`
+      ? `<img class="sq" loading="lazy" src="/api/media/${a.cover}/thumb" alt="${esc(a.name)}"/>`
       : `<div class="sq" style="display:flex;align-items:center;justify-content:center;font-size:34px;color:#67676f">▤</div>`;
-    return `<div class="card" data-ualbum="${a.id}" data-locked="${a.locked?1:0}">
+    return `<div class="card" tabindex="0" role="button" data-ualbum="${a.id}" data-locked="${a.locked?1:0}">
       ${cover}<div class="nm">${esc(a.name)}</div><div class="ct">${a.locked? 'Locked · ' : ''}${a.count} items${a.share_token?' · shared':''}</div></div>`;
   }).join('');
   const coverOf = a => a.cover
-      ? `<img class="sq" loading="lazy" src="/api/media/${a.cover}/thumb"/>`
+      ? `<img class="sq" loading="lazy" src="/api/media/${a.cover}/thumb" alt="${esc(a.folder || a.album)}"/>`
       : `<div class="sq" style="display:flex;align-items:center;justify-content:center;font-size:34px;color:#67676f">▤</div>`;
   // Phone folders: uploads grouped by the folder they came from on the
   // device (Camera, WhatsApp Images...), as reported by the backup app.
   const phoneHtml = albums.filter(a=>a.folder).map(a=>
-    `<div class="card" data-album="uploads" data-folder="${esc(a.folder)}">
+    `<div class="card" tabindex="0" role="button" data-album="uploads" data-folder="${esc(a.folder)}">
       ${coverOf(a)}<div class="nm">${esc(a.folder)}</div><div class="ct">${a.count} items${a.device? ' · '+esc(a.device) : ''}</div></div>`).join('');
   const foldersHtml = albums.filter(a=>!a.folder).map(a=>{
     const nm = a.album==='_root'? 'Library root' : a.album;
-    return `<div class="card" data-album="${esc(a.album)}">
+    return `<div class="card" tabindex="0" role="button" data-album="${esc(a.album)}">
       ${coverOf(a)}<div class="nm">${esc(nm)}</div><div class="ct">${a.count} items</div></div>`;
   }).join('');
   $('#cards').innerHTML =
     `<div class="sect">My albums</div>
-     <div class="card" id="newAlbumCard"><div class="sq new">＋</div><div class="nm">New album</div><div class="ct">&nbsp;</div></div>${mineHtml}
+     <div class="card" id="newAlbumCard" tabindex="0" role="button"><div class="sq new">＋</div><div class="nm">New album</div><div class="ct">&nbsp;</div></div>${mineHtml}
      ${phoneHtml? '<div class="sect">Phone folders</div>'+phoneHtml : ''}
      <div class="sect">Folders</div>${foldersHtml}`;
   $('#newAlbumCard').addEventListener('click', createAlbumPrompt);
@@ -875,22 +947,27 @@ async function createAlbumPrompt(){
 async function loadUserAlbum(id, retried=false){
   $('#cards').style.display='none'; $('#grid').style.display='grid'; $('#grid').innerHTML='';
   state.done = true;   // static list, no paging
+  const gen = state.gen;
   let a, items=[];
   try{ [a, items] = await Promise.all([getJSON(`/api/user_albums/${id}`), getJSON(`/api/user_albums/${id}/media`)]); }
   catch(e){
+    if(gen !== state.gen) return;
     if(e.status===401 && AUTH.unlocked && !retried){ loadUserAlbum(id, true); return; }   // unlocked in the prompt: retry once
     $('#status').textContent = e.status===401? 'Locked album — password required.' : 'Album not found.'; return;
   }
+  if(gen !== state.gen) return;
   $('#crumb').style.display='flex';
   $('#crumb').innerHTML = `<span style="cursor:pointer" id="crumbBack">‹ Albums</span> · <b>${esc(a.name)}</b> · ${a.count} items
     <span class="acts">
-      <button class="btn" id="btnRenameAlbum">Rename</button>
+      <button class="btn" id="crumbRename">Rename</button>
       ${a.locked? '' : `<button class="btn" onclick="shareAlbum(${a.id})">${a.share_token? 'Share link' : 'Share'}</button>`}
       ${isAdmin()? `<button class="btn" onclick="lockAlbum(${a.id}, ${a.locked? 'false':'true'})">${a.locked? '🔓 Unlock album' : '🔒 Lock album'}</button>` : ''}
       ${canDelete()? `<button class="btn danger" onclick="deleteAlbum(${a.id})">Delete album</button>` : ''}
     </span>`;
   $('#crumbBack').addEventListener('click', ()=> switchView('albums'));
-  $('#btnRenameAlbum').addEventListener('click', ()=> renameAlbum(a.id, a.name));
+  // Attached here, not inline: a name with a quote ("Amma's 60th") broke
+  // the inline onclick, because the HTML parser decodes &#39; back to '.
+  $('#crumbRename').addEventListener('click', ()=> renameAlbum(a.id, a.name));
   state.items.push(...items); appendTiles(items);
   $('#status').textContent = items.length? '' : 'Empty album — select photos anywhere and use “＋ Album”.';
   if(a.locked) armIdleLock();
@@ -988,13 +1065,15 @@ async function createAlbumFromPicker(){
 // ---------- Cameras / Devices ----------
 async function loadCameras(){
   $('#grid').style.display='none'; $('#cards').style.display='grid'; $('#status').textContent='Loading devices…';
+  const gen = state.gen;
   let cams=[];
   try{ cams = await getJSON('/api/cameras'); }catch(e){}
+  if(gen !== state.gen) return;
   $('#cards').innerHTML = cams.map(c=>{
     const cover = c.cover
-      ? `<img class="sq" loading="lazy" src="/api/media/${c.cover}/thumb"/>`
+      ? `<img class="sq" loading="lazy" src="/api/media/${c.cover}/thumb" alt="${esc(c.label)}"/>`
       : `<div class="sq" style="display:flex;align-items:center;justify-content:center;font-size:34px;color:#67676f">▣</div>`;
-    return `<div class="card" data-cam="${esc(c.key)}" data-label="${esc(c.label)}">
+    return `<div class="card" tabindex="0" role="button" data-cam="${esc(c.key)}" data-label="${esc(c.label)}">
       ${cover}<div class="nm">${esc(c.label)}</div><div class="ct">${c.count} photos</div></div>`;
   }).join('');
   $('#cards').querySelectorAll('[data-cam]').forEach(el=>
@@ -1005,6 +1084,7 @@ async function loadCameras(){
 
 // Show an arbitrary list of items (person / cluster results) as a grid
 function showCollection(title, items){
+  state.gen++;
   state.view='collection'; state.items=[]; state.done=true; state.loading=false; state.params={};
   state.lastMonth = '';
   state.sel.clear(); updateSelBar();
@@ -1022,11 +1102,10 @@ let searchTimer;
 $('#searchInput').addEventListener('input', e=>{
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
-  searchTimer = setTimeout(()=> runSearch(q), 350);
+  searchTimer = setTimeout(()=> { if(state.view==='search') runSearch(q); }, 350);
 });
-let searchGen = 0;
 async function runSearch(q){
-  const sg = ++searchGen;
+  const gen = ++state.gen;   // a newer search, or leaving Search, drops this one's answer
   if(!q){ $('#grid').innerHTML=''; state.items=[]; $('#status').textContent='Type to search.'; return; }
   state.items=[]; state.done=true; $('#grid').innerHTML=''; $('#status').textContent='Searching…';
   // Only attempt smart (CLIP) search when the index is built; otherwise go
@@ -1034,19 +1113,19 @@ async function runSearch(q){
   if(CLIP_OK){
     try{
       const data = await getJSON('/api/search_semantic?q='+encodeURIComponent(q)+'&top_k=120');
-      if(sg !== searchGen || state.view !== 'search') return;
+      if(gen !== state.gen) return;
       state.items.push(...data.items); appendTiles(data.items);
       $('#status').textContent = data.items.length? data.items.length+' results (smart search)' : 'No matches.';
       return;
-    }catch(e){ /* fall through to filename search */ }
+    }catch(e){ if(gen !== state.gen) return; /* else fall through to filename search */ }
   }
   try{
     const data = await getJSON('/api/media?q='+encodeURIComponent(q)+'&per_page=120');
-    if(sg !== searchGen || state.view !== 'search') return;
+    if(gen !== state.gen) return;
     state.items.push(...data.items); appendTiles(data.items);
     const note = CLIP_OK? '' : ' (filename match — build the CLIP index for smart search)';
     $('#status').textContent = (data.items.length? data.items.length+' results':'No matches')+note;
-  }catch(e2){ if(sg === searchGen && state.view === 'search') $('#status').textContent='Search failed.'; }
+  }catch(e2){ if(gen === state.gen) $('#status').textContent='Search failed.'; }
 }
 
 // ---------- Viewer ----------
@@ -1058,10 +1137,12 @@ function stopStageVideo(){
   try{ v.pause(); v.removeAttribute('src'); v.load(); }catch(e){}
 }
 function closeViewer(fromPop){
+  closeEditor();
   // Route through history so browser Back and the ✕ button behave the same.
   if(!fromPop && history.state && history.state.viewer){ history.back(); return; }
   stopStageVideo();
   $('#viewer').classList.remove('on'); $('#tagpop').classList.remove('on'); $('#infopop').classList.remove('on'); $('#stage').innerHTML='';
+  resetZoom(null);
 }
 window.addEventListener('popstate', e=>{
   if($('#viewer').classList.contains('on')){ closeViewer(true); return; }
@@ -1099,8 +1180,9 @@ function renderViewer(){
     // The viewer shows the cached 2048px preview (any format, EXIF-rotated,
     // immutable-cached), not the original: a 12 MP JPEG or a HEIC transcode
     // per swipe was the slowest thing in the app. ⤢ opens the original.
-    stage.innerHTML = `<img src="${previewUrl(m)}"/>`;
+    stage.innerHTML = `<img src="${previewUrl(m)}" alt="${esc(m.name)}" draggable="false"/>`;
   }
+  resetZoom(stage.querySelector('img'));
   $('#vFull').style.display = m.kind==='video'? 'none':'';
   $('#vEdit').style.display = (m.kind==='photo' && canDelete())? '' : 'none';
   $('#vLock').style.display = isAdmin()? '' : 'none';
@@ -1118,6 +1200,117 @@ function step(d){
   state.cur=n; renderViewer();
   if(!state.done && n > state.items.length-8) loadGrid(false);
 }
+// ---------- Viewer zoom ----------
+// Like Google Photos: the wheel (or a trackpad pinch, which browsers send as
+// ctrl+wheel) zooms around the pointer, a zoomed photo pans by dragging,
+// double-click toggles, + - 0 from the keyboard, two fingers pinch on touch.
+// Past 1.5x the original replaces the 2048px preview so detail stays sharp.
+const ZOOM_MAX = 8;
+const zoom = {img:null, s:1, x:0, y:0, full:false, ptrs:new Map(), pinch:null, drag:null};
+function resetZoom(img){
+  Object.assign(zoom, {img, s:1, x:0, y:0, full:false, pinch:null, drag:null});
+  zoom.ptrs.clear();
+  if(img){ img.style.transform=''; img.classList.remove('zoomed','panning'); }
+}
+// Keep a zoomed photo covering the screen: an edge never comes inside it,
+// and a side smaller than the screen stays centred in its place.
+// The photo's untransformed top-left on screen: offsets ignore the transform
+// (and its transition), and #viewer, the offset parent, covers the window.
+function zoomOrigin(img){
+  const v = $('#viewer').getBoundingClientRect();
+  return {left: v.left + img.offsetLeft, top: v.top + img.offsetTop};
+}
+function clampZoom(){
+  const img = zoom.img, w = img.offsetWidth, h = img.offsetHeight;
+  const {left, top} = zoomOrigin(img);
+  const fit = (t, size, start, view) => {
+    const sz = size * zoom.s;
+    if(sz <= view) return (size - sz) / 2;
+    return Math.min(-start, Math.max(view - start - sz, t));
+  };
+  zoom.x = fit(zoom.x, w, left, innerWidth);
+  zoom.y = fit(zoom.y, h, top, innerHeight);
+}
+function applyZoom(){
+  const img = zoom.img; if(!img) return;
+  if(zoom.s <= 1.001){ zoom.s = 1; zoom.x = 0; zoom.y = 0; }
+  else clampZoom();
+  img.style.transform = zoom.s === 1 ? '' : `translate(${zoom.x}px,${zoom.y}px) scale(${zoom.s})`;
+  img.classList.toggle('zoomed', zoom.s > 1);
+  if(zoom.s > 1.5 && !zoom.full) loadFullForZoom();
+}
+// Zoom to scale s keeping the screen point (cx, cy) still; default: the centre.
+function zoomTo(s, cx, cy){
+  const img = zoom.img; if(!img) return;
+  const {left, top} = zoomOrigin(img);
+  if(cx === undefined){ cx = innerWidth / 2; cy = innerHeight / 2; }
+  s = Math.min(ZOOM_MAX, Math.max(1, s));
+  const px = cx - left, py = cy - top;
+  zoom.x = px - (px - zoom.x) * s / zoom.s;
+  zoom.y = py - (py - zoom.y) * s / zoom.s;
+  zoom.s = s;
+  applyZoom();
+}
+function zoomBy(f, cx, cy){ zoomTo(zoom.s * f, cx, cy); }
+function loadFullForZoom(){
+  const img = zoom.img, m = curItem();
+  zoom.full = true;
+  if(!m || m.kind === 'video') return;
+  const native = ['.jpg','.jpeg','.png','.gif','.webp'].includes(m.ext);
+  const url = `/api/media/${m.id}/full${native? '' : '?as=jpeg'}`;
+  const pre = new Image();
+  pre.onload = ()=>{
+    if(zoom.img !== img) return;               // moved on meanwhile
+    // Pin the box so a larger original keeps the size (and zoom) on screen.
+    img.style.width = img.offsetWidth + 'px'; img.style.height = img.offsetHeight + 'px';
+    img.src = url;
+  };
+  pre.src = url;
+}
+const inViewerControls = t => t.closest && t.closest('.top, #infopop, #tagpop, .nav-arrow');
+$('#viewer').addEventListener('wheel', e=>{
+  if(!zoom.img || inViewerControls(e.target)) return;
+  e.preventDefault();
+  const px = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
+  zoomBy(Math.exp(-px * (e.ctrlKey ? 0.01 : 0.002)), e.clientX, e.clientY);
+}, {passive:false});
+$('#stage').addEventListener('dblclick', e=>{
+  if(!zoom.img || e.target !== zoom.img) return;
+  if(zoom.s > 1) zoomTo(1); else zoomTo(2.5, e.clientX, e.clientY);
+});
+$('#stage').addEventListener('pointerdown', e=>{
+  if(!zoom.img || e.target !== zoom.img) return;
+  zoom.ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  zoom.img.setPointerCapture(e.pointerId);
+  if(zoom.ptrs.size === 2){
+    const [a, b] = [...zoom.ptrs.values()];
+    zoom.pinch = {d: Math.hypot(a.x-b.x, a.y-b.y), s: zoom.s};
+    zoom.drag = null;
+  }else if(zoom.ptrs.size === 1 && zoom.s > 1){
+    zoom.drag = {x: e.clientX, y: e.clientY};
+    zoom.img.classList.add('panning');
+  }
+});
+$('#stage').addEventListener('pointermove', e=>{
+  if(!zoom.ptrs.has(e.pointerId)) return;
+  zoom.ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if(zoom.pinch && zoom.ptrs.size === 2){
+    const [a, b] = [...zoom.ptrs.values()];
+    zoom.img.classList.add('panning');
+    zoomTo(zoom.pinch.s * Math.hypot(a.x-b.x, a.y-b.y) / zoom.pinch.d, (a.x+b.x)/2, (a.y+b.y)/2);
+  }else if(zoom.drag){
+    zoom.x += e.clientX - zoom.drag.x; zoom.y += e.clientY - zoom.drag.y;
+    zoom.drag = {x: e.clientX, y: e.clientY};
+    applyZoom();
+  }
+});
+const endPointer = e=>{
+  if(!zoom.ptrs.delete(e.pointerId)) return;
+  if(zoom.ptrs.size < 2) zoom.pinch = null;
+  if(zoom.ptrs.size === 0){ zoom.drag = null; if(zoom.img) zoom.img.classList.remove('panning'); }
+};
+$('#stage').addEventListener('pointerup', endPointer);
+$('#stage').addEventListener('pointercancel', endPointer);
 document.addEventListener('keydown', e=>{
   if($('#editor').classList.contains('on')){
     if(e.key==='Escape') closeEditor();
@@ -1128,15 +1321,25 @@ document.addEventListener('keydown', e=>{
     return;
   }
   if(e.key==='Escape') closeViewer();
+  if(e.target.closest && e.target.closest('input,textarea')) return;
+  if(e.key==='+' || e.key==='=') zoomBy(1.6);
+  if(e.key==='-' || e.key==='_') zoomBy(1/1.6);
+  if(e.key==='0') zoomTo(1);
   if(e.key==='ArrowLeft') step(-1);
   if(e.key==='ArrowRight') step(1);
 });
+// The item whose favourite toggle is in flight: a double tap is one toggle,
+// and a slow answer never lands on whatever photo is on screen by then.
+let favBusy = null;
 async function toggleFav(){
-  const m = curItem(); if(!m) return;
-  const r = await getJSON(`/api/media/${m.id}/favorite`, {method:'POST'});
+  const m = curItem(); if(!m || favBusy === m) return;
+  favBusy = m;
+  let r;
+  try{ r = await getJSON(`/api/media/${m.id}/favorite`, {method:'POST'}); }
+  finally{ favBusy = null; }
   m.favorite = r.favorite? 1:0;
-  $('#vFav').classList.toggle('on', !!m.favorite);
-  const tile = $(`#grid .tile[data-idx="${state.cur}"]`);
+  if(curItem() === m) $('#vFav').classList.toggle('on', !!m.favorite);
+  const tile = $(`#grid .tile[data-idx="${state.items.indexOf(m)}"]`);
   if(tile){ const old=tile.querySelector('.fav'); if(m.favorite && !old){ tile.insertAdjacentHTML('beforeend','<span class="fav">★</span>'); } else if(!m.favorite && old){ old.remove(); } }
   toast(m.favorite? 'Added to favorites':'Removed from favorites');
 }
@@ -1175,6 +1378,7 @@ async function openEditor(){
 }
 function closeEditor(){
   $('#editor').classList.remove('on');
+  $('#edImg').removeAttribute('src');   // it may be a locked photo
   ED.item = null;
 }
 function edReset(){
@@ -1363,32 +1567,156 @@ function openFull(){
   const native = ['.jpg','.jpeg','.png','.gif','.webp'].includes(m.ext);
   window.open(`/api/media/${m.id}/full${native? '' : '?as=jpeg'}`, '_blank');
 }
+// Desktop Safari and Chrome expose navigator.share but refuse files, so ask with
+// a dummy file rather than downloading the real one only to find out.
+function canShareFiles(){
+  try{
+    return !!(navigator.canShare &&
+              navigator.canShare({files:[new File([''], 'probe.jpg', {type:'image/jpeg'})]}));
+  }catch(e){ return false; }
+}
+
+// Name the download as it will land on disk: HEIC is transcoded on the way out.
+function shareName(m){
+  return (m.ext==='.heic'||m.ext==='.heif')? m.name.replace(/\.hei[cf]$/i, '.jpg') : m.name;
+}
+
+async function fullBlob(m){
+  const as = (m.ext==='.heic'||m.ext==='.heif')? '?as=jpeg' : '';
+  const r = await fetch(`/api/media/${m.id}/full${as}`);
+  if(!r.ok) throw new Error(r.status);
+  return await r.blob();
+}
+
+// Clipboards only take PNG across browsers, so anything else is repainted.
+async function pngBlob(m){
+  const blob = await fullBlob(m);
+  if(blob.type === 'image/png') return blob;
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  c.getContext('2d').drawImage(bmp, 0, 0);
+  return await new Promise(res => c.toBlob(res, 'image/png'));
+}
+
 async function shareCurrent(){
+  const m = curItem(); if(!m) return;
+  // Phones hand the real file to the OS share sheet. Desktops can't, so they
+  // pick between pasting the image and sending a link.
+  if(canShareFiles()){
+    toast('Preparing…');
+    try{
+      const name = shareName(m);
+      const blob = await fullBlob(m);
+      const file = new File([blob], name, {type: blob.type || m.mime || 'application/octet-stream'});
+      if(navigator.canShare({files:[file]})){
+        await navigator.share({files:[file], title:name});
+        return;
+      }
+    }catch(e){
+      if(e.name==='AbortError') return;      // user closed the sheet
+      // NotAllowedError etc. (e.g. gesture expired on a big video) → the panel
+    }
+  }
+  const vid = m.kind === 'video';
+  // Both of these are secure-context APIs: served over plain HTTP they don't
+  // exist at all, in any browser. The per-app links below always work.
+  $('#shareImgBtn').style.display = (!vid && navigator.clipboard && window.ClipboardItem)? '' : 'none';
+  $('#shareAppBtn').style.display = navigator.share? '' : 'none';
+  $('#shareHint').textContent = vid
+    ? 'Videos share as a link — or use ⤓ to save the file.'
+    : (window.isSecureContext
+        ? 'Send a link to an app, or copy the image itself to paste into a chat.'
+        : 'Plain HTTP, so the browser blocks copying — send a link, or use ⤓ to save the file.');
+  $('#shareErr').textContent = '';
+  $('#sharepop').classList.add('on');
+}
+
+// The OS share sheet — the only way to reach the installed-app list from a
+// page. Desktop browsers take a URL here but reject files, so apps receive the
+// link; use Copy image when the picture itself has to go across.
+async function shareToApp(){
+  const m = curItem(); if(!m) return;
+  $('#shareErr').textContent = '';
+  try{
+    const url = await shareUrlFor(m);
+    $('#sharepop').classList.remove('on');
+    await navigator.share({title: m.name, url});
+  }catch(e){
+    if(e.name==='AbortError') return;        // user dismissed the sheet
+    $('#sharepop').classList.add('on');
+    $('#shareErr').textContent = 'Sharing unavailable — copy instead';
+  }
+}
+
+async function shareCopyImage(){
+  const m = curItem(); if(!m) return;
+  if(!(navigator.clipboard && window.ClipboardItem)){
+    $('#shareErr').textContent = 'This browser cannot copy images'; return;
+  }
+  $('#shareErr').textContent = ''; toast('Preparing…');
+  try{
+    // Safari drops the user gesture across an await, so hand ClipboardItem the
+    // promise and let it resolve the blob itself.
+    await navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob(m)})]);
+    $('#sharepop').classList.remove('on');
+    toast('Image copied — paste it into WhatsApp');
+  }catch(e){ $('#shareErr').textContent = 'Copy failed'; }
+}
+
+// Plain URL handoffs: no Web Share, no clipboard, so these survive plain HTTP.
+function shareTargets(url, name){
+  const t = encodeURIComponent(name + ' — ' + url);
+  return {
+    whatsapp: 'https://wa.me/?text=' + t,
+    email:    'mailto:?subject=' + encodeURIComponent(name) + '&body=' + t,
+    messages: 'sms:&body=' + t,
+  };
+}
+
+async function shareVia(app){
+  const m = curItem(); if(!m) return;
+  $('#shareErr').textContent = '';
+  // WhatsApp opens a web page: claim the tab synchronously, because a
+  // window.open issued after the await is what popup blockers kill.
+  const w = (app === 'whatsapp')? window.open('', '_blank') : null;
+  try{
+    const dest = shareTargets(await shareUrlFor(m), m.name)[app];
+    if(w) w.location.href = dest; else location.href = dest;
+    $('#sharepop').classList.remove('on');
+  }catch(e){
+    if(w) w.close();
+    $('#shareErr').textContent = 'Could not create link';
+  }
+}
+
+async function shareUrlFor(m){
+  const r = await getJSON(`/api/media/${m.id}/share`, {method:'POST'});
+  return location.origin + '/s/' + r.token;
+}
+
+async function shareCopyLink(){
+  const m = curItem(); if(!m) return;
+  $('#shareErr').textContent = '';
+  try{
+    const url = await shareUrlFor(m);
+    $('#sharepop').classList.remove('on');
+    try{ await navigator.clipboard.writeText(url); toast('Link copied: '+url); }
+    catch(e){ prompt('Public link (anyone with it can view):', url); }
+  }catch(e){ $('#shareErr').textContent = 'Could not create link'; }
+}
+
+async function downloadCurrent(){
   const m = curItem(); if(!m) return;
   toast('Preparing…');
   try{
-    // HEIC → JPEG so every target app can display it.
-    const as = (m.ext==='.heic'||m.ext==='.heif')? '?as=jpeg' : '';
-    const name = as? m.name.replace(/\.hei[cf]$/i, '.jpg') : m.name;
-    const r = await fetch(`/api/media/${m.id}/full${as}`);
-    if(!r.ok) throw new Error(r.status);
-    const blob = await r.blob();
-    const file = new File([blob], name, {type: blob.type || m.mime || 'application/octet-stream'});
-    if(navigator.canShare && navigator.canShare({files:[file]})){
-      try{
-        await navigator.share({files:[file], title:name});
-        return;
-      }catch(e){
-        if(e.name==='AbortError') return;      // user closed the sheet
-        // NotAllowedError etc. (e.g. gesture expired on a big video) → download
-      }
-    }
+    const name = shareName(m);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = name;
+    a.href = URL.createObjectURL(await fullBlob(m)); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=> URL.revokeObjectURL(a.href), 30000);
-    toast('Saved to Downloads — share it from there');
-  }catch(e){ toast('Share failed'); }
+    toast('Saved to Downloads');
+  }catch(e){ toast('Download failed'); }
 }
 
 // ---------- Info panel ----------
@@ -1438,6 +1766,9 @@ async function toggleInfo(){
 async function toggleTagPop(){
   const pop = $('#tagpop');
   if(pop.classList.contains('on')){ pop.classList.remove('on'); return; }
+  // Start from the tags the server has, not only the ones added this visit.
+  const m = curItem();
+  if(m){ try{ const d = await getJSON(`/api/media/${m.id}`); m._tags = new Set((d.persons||[]).map(p=>p.id)); }catch(e){} }
   await renderTagList(); pop.classList.add('on');
 }
 async function renderTagList(){
@@ -1499,7 +1830,10 @@ function pollScan(){
 
 // ---------- upload ----------
 async function uploadFiles(fileList){
-  const files = [...fileList].filter(f=> f.type.startsWith('image/') || f.type.startsWith('video/'));
+  // Windows and many Linux browsers give a .HEIC no MIME type at all, so the
+  // extension decides when the type is missing.
+  const MEDIA_EXT = /\.(jpe?g|png|gif|webp|heic|heif|bmp|mp4|mov|m4v|mkv|avi|webm|3gp)$/i;
+  const files = [...fileList].filter(f=> f.type.startsWith('image/') || f.type.startsWith('video/') || (!f.type && MEDIA_EXT.test(f.name)));
   if(!files.length){ toast('No image/video files'); return; }
   const fd = new FormData();
   files.forEach(f=> fd.append('file', f, f.name));
@@ -1562,7 +1896,7 @@ document.querySelector('main').addEventListener('scroll', ()=>{
 
 // ---------- infinite scroll ----------
 io = new IntersectionObserver(entries=>{
-  if(entries[0].isIntersecting && ['photos','favorites','videos','trash','locked','unknown-photos','unknown-videos','uploads'].includes(state.view)) loadGrid(false);
+  if(entries[0].isIntersecting && ['photos','favorites','videos','trash','unknown-photos','unknown-videos','uploads','locked'].includes(state.view)) loadGrid(false);
 }, {rootMargin:'600px'});
 io.observe($('#sentinel'));
 

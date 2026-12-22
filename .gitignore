@@ -13,6 +13,8 @@ venv/
 server/.env
 server/cache/
 server/server.log
+# Any other server log (e.g. server-8001.log from a second instance)
+server/*.log
 server/server.pid
 server/face_indexer.log
 server/face_indexer.pid
@@ -53,3 +55,13 @@ server/.venv-mac/
 
 # Android build artifact served for sideloading (not versioned)
 server/static/*.apk
+
+# Test runs
+server/mutants/
+server/.coverage
+server/.coverage.*
+.pytest_cache/
+server/.pytest_cache/
+.hypothesis/
+server/.hypothesis/
+android/e2e/out/

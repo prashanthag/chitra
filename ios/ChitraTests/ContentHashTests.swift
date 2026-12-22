@@ -3,6 +3,7 @@ import XCTest
 
 final class ContentHashTests: XCTestCase {
 
+    // REQ-HASH-001 REQ-IOS-011
     func testMatchesTheServersQuickHashVectors() {
         // Same vectors as server/tests/test_api.py ContentHashTests and the
         // Android client's ContentHashTest — all three must agree byte for byte
@@ -13,6 +14,7 @@ final class ContentHashTests: XCTestCase {
                        ContentHash.of(Data("hello chitra".utf8)))
     }
 
+    // REQ-HASH-001 REQ-IOS-011
     func testTailNeverOverlapsTheHead() {
         // A file just over the head size: the tail starts at HEAD, not size - TAIL.
         let bytes = Data((0..<(ContentHash.head + 10)).map { UInt8($0 % 7) })
@@ -22,6 +24,7 @@ final class ContentHashTests: XCTestCase {
                        ContentHash.of(bytes))
     }
 
+    // REQ-HASH-001 REQ-IOS-011
     func testStreamingAccumulatorMatchesTheWholeFileHash() {
         // PhotoKit hands the bytes over in chunks with no seeking, so the
         // streaming path has to land on the same digest as a random-access read.
@@ -34,6 +37,7 @@ final class ContentHashTests: XCTestCase {
         XCTAssertEqual(ContentHash.of(bytes), streaming.finalize())
     }
 
+    // REQ-HASH-001 REQ-IOS-011
     func testStreamingHandlesAFileJustOverTheHead() {
         let bytes = Data((0..<(ContentHash.head + 10)).map { UInt8($0 % 7) })
         var streaming = ContentHash.Streaming()
@@ -41,6 +45,7 @@ final class ContentHashTests: XCTestCase {
         XCTAssertEqual(ContentHash.of(bytes), streaming.finalize())
     }
 
+    // REQ-HASH-001 REQ-IOS-011
     func testStreamingHandlesAFileSmallerThanTheHead() {
         let bytes = Data("hello chitra".utf8)
         var streaming = ContentHash.Streaming()
@@ -48,6 +53,7 @@ final class ContentHashTests: XCTestCase {
         XCTAssertEqual(ContentHash.of(bytes), streaming.finalize())
     }
 
+    // REQ-HASH-001 REQ-IOS-011
     func testHashesAFileOnDisk() throws {
         let bytes = Data((0..<900_000).map { UInt8($0 % 251) })
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("hash-\(UUID().uuidString).bin")

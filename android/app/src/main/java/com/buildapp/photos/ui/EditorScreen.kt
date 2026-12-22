@@ -158,11 +158,13 @@ fun EditorScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                val baseUrl = Urls.full(
+                // Built by Urls so the version joins with the right separator:
+                // "+ &v=" on a URL without "?" made /full&v=0, a 404.
+                val url = Urls.full(
                     serverUrl, item.id,
                     asJpeg = item.ext.equals(".heic", true) || item.ext.equals(".heif", true),
+                    version = version,
                 )
-                val url = if ('?' in baseUrl) "$baseUrl&v=$version" else "$baseUrl?v=$version"
                 val liveFilter = remember(brightness, contrast, saturation, warmth) {
                     val satM = ColorMatrix().apply { setToSaturation(saturation) }
                     val t = 128f * (1f - contrast)

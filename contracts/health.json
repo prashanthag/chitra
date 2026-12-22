@@ -1,0 +1,15 @@
+{
+ "clip_indexed": 0,
+ "heic_supported": true,
+ "items_indexed": 9,
+ "media_root": "/photos",
+ "media_root_exists": true,
+ "ok": true,
+ "scan": {
+  "running": false,
+  "scanned": 9,
+  "started_at": 1790110933.1864488,
+  "total_seen": 9
+ },
+ "ui_version": 1790110781
+}

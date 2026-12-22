@@ -1,5 +1,19 @@
 package com.buildapp.photos.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.Brush
 import android.content.Intent
 import android.view.ViewGroup
 import kotlinx.coroutines.launch
@@ -50,15 +64,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.buildapp.photos.api.Auth
 import com.buildapp.photos.api.MediaItem
 import com.buildapp.photos.api.Urls
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ViewerDialog(
     items: List<MediaItem>,
@@ -84,16 +98,24 @@ fun ViewerDialog(
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    // A full-screen layer in the app's own window, not a dialog window: a
+    // dialog kept the size it opened with, so after a rotation or an unfold
+    // the photo sat off-centre with the app showing beside it. Here it always
+    // has the app's size; Back closes it, and it takes every touch meant for
+    // the screen underneath.
+    BackHandler(onBack = onDismiss)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) { detectTapGestures { } },
     ) {
         val pagerState = rememberPagerState(
             initialPage = initialIndex.coerceIn(0, items.size - 1),
         ) { items.size }
         val item = items[pagerState.currentPage.coerceIn(0, items.size - 1)]
 
-        Box(Modifier.fillMaxSize().background(Color(0xEE000000))) {
+        Box(Modifier.fillMaxSize()) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                 val m = items.getOrNull(page) ?: return@HorizontalPager
                 if (m.kind == "video") {
@@ -126,26 +148,21 @@ fun ViewerDialog(
 
             val context = LocalContext.current
             var showInfo by remember(item.id) { mutableStateOf(false) }
-            Row(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
-                val scope = rememberCoroutineScope()
+            val scope = rememberCoroutineScope()
+            // Top: close on the left; looking at and sharing the item on the right.
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = { showInfo = !showInfo }) {
                     Icon(Icons.Default.Info, contentDescription = "Info", tint = Color.White)
-                }
-                if (onAddToAlbum != null && item.trashedAt == null) {
-                    IconButton(onClick = { onAddToAlbum(item) }) {
-                        Icon(Icons.Default.AddToPhotos, contentDescription = "Add to album", tint = Color.White)
-                    }
-                }
-                if (onMove != null && item.trashedAt == null) {
-                    IconButton(onClick = { onMove(item) }) {
-                        Icon(Icons.Default.DriveFileMove, contentDescription = "Move to folder", tint = Color.White)
-                    }
-                }
-                if (onLock != null && item.trashedAt == null) {
-                    IconButton(onClick = { onLock(item); onDismiss() }) {
-                        Icon(if (lockedView) Icons.Default.LockOpen else Icons.Default.Lock,
-                            contentDescription = if (lockedView) "Unlock" else "Move to Locked folder", tint = Color.White)
-                    }
                 }
                 IconButton(onClick = {
                     // Download the actual file and hand it to the share sheet.
@@ -198,6 +215,33 @@ fun ViewerDialog(
                         tint = if (item.favorite == 1) Color(0xFFE91E63) else Color.White,
                     )
                 }
+            }
+            // Bottom: what can be done to the item, spread over the width and
+            // wrapped onto a second line rather than cut off: one row of eleven
+            // buttons ran past the edge of a phone, taking Trash with it.
+            FlowRow(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000))))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                if (onAddToAlbum != null && item.trashedAt == null) {
+                    IconButton(onClick = { onAddToAlbum(item) }) {
+                        Icon(Icons.Default.AddToPhotos, contentDescription = "Add to album", tint = Color.White)
+                    }
+                }
+                if (onMove != null && item.trashedAt == null) {
+                    IconButton(onClick = { onMove(item) }) {
+                        Icon(Icons.Default.DriveFileMove, contentDescription = "Move to folder", tint = Color.White)
+                    }
+                }
+                if (onLock != null && item.trashedAt == null) {
+                    IconButton(onClick = { onLock(item); onDismiss() }) {
+                        Icon(if (lockedView) Icons.Default.LockOpen else Icons.Default.Lock,
+                            contentDescription = if (lockedView) "Unlock" else "Move to Locked folder", tint = Color.White)
+                    }
+                }
                 if (item.trashedAt != null) {
                     IconButton(onClick = { onRestore(item); onDismiss() }) {
                         Icon(Icons.Default.Restore, contentDescription = "Restore", tint = Color.White)
@@ -222,9 +266,6 @@ fun ViewerDialog(
                         Icon(Icons.Default.Delete, contentDescription = "Trash", tint = Color.White)
                     }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                }
             }
             if (showInfo) {
                 // The list API omits GPS/camera columns — fetch the full record.
@@ -238,7 +279,8 @@ fun ViewerDialog(
                 Column(
                     Modifier
                         .align(Alignment.BottomStart)
-                        .padding(16.dp)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 72.dp)   // above the action bar
                         .background(Color(0xDD16161A), RoundedCornerShape(12.dp))
                         .padding(16.dp),
                 ) {
@@ -292,7 +334,7 @@ private fun VideoPlayer(url: String) {
     val exoPlayer = remember(url) {
         // The session header must ride along on video requests too.
         val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(com.buildapp.photos.api.Auth.headers())
+            .setDefaultRequestProperties(com.buildapp.photos.api.Auth.headers(url))
             .setAllowCrossProtocolRedirects(true)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(http))

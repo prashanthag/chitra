@@ -10,8 +10,12 @@ import Security
 enum Auth {
     private static let key = "session_token"
     private static let service = "com.buildapp.photos.auth"
+    private static let originKey = "session_origin"
+    /// The address the app uses until another is typed in Settings.
+    static let defaultServer = "http://192.168.68.74:8000"
     private static let lock = NSLock()
     private static var stored: String? = loadInitialToken()
+    private static var storedOrigin: String? = UserDefaults.standard.string(forKey: originKey)
 
     static var token: String? {
         get {
@@ -109,15 +113,59 @@ enum Auth {
         path.contains("locked=1") || path.contains("/api/user_albums/") || path.hasPrefix("/api/media/unlock")
     }
 
-    /// `Authorization: Bearer <token>` while signed in; nothing otherwise, so
-    /// an open server (no accounts yet) sees plain requests.
+    /// The server address that issued `token`. The token goes there and
+    /// nowhere else: a mistyped or hostile address in Settings must never
+    /// receive a session. A session saved before this existed belongs to the
+    /// address configured at the time.
+    static var origin: String? {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return storedOrigin ?? UserDefaults.standard.string(forKey: "server_url") ?? defaultServer
+        }
+        set {
+            lock.lock(); storedOrigin = newValue; lock.unlock()
+            if let newValue { UserDefaults.standard.set(newValue, forKey: originKey) }
+            else { UserDefaults.standard.removeObject(forKey: originKey) }
+        }
+    }
+
+    /// "scheme://host:port" of an address as typed ("nas:8000" means http).
+    static func endpoint(_ address: String?) -> String? {
+        guard var s = address?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        if !s.contains("://") { s = "http://" + s }
+        guard let url = URL(string: s), let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else { return nil }
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+
+    /// Whether `url` is on the server that issued the token.
+    static func isIssuer(_ url: URL?) -> Bool {
+        guard let url, let mine = endpoint(origin) else { return false }
+        return endpoint(url.absoluteString) == mine
+    }
+
+    /// `Authorization: Bearer <token>` on requests to the issuing server;
+    /// nothing otherwise, so an open server (no accounts yet) and every other
+    /// host see plain requests.
     static func apply(to request: inout URLRequest) {
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let token, isIssuer(request.url) {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
     }
 
     /// The same header as a dictionary, for AVURLAsset.
-    static func headers() -> [String: String] {
-        token.map { ["Authorization": "Bearer \($0)"] } ?? [:]
+    static func headers(for url: URL) -> [String: String] {
+        guard let token, isIssuer(url) else { return [:] }
+        return ["Authorization": "Bearer \(token)"]
+    }
+
+    /// Settings is about to save a new server address: a session issued by
+    /// another server is dropped rather than sent there.
+    static func serverChanged(to address: String) {
+        if token != nil, endpoint(address) != endpoint(origin) {
+            token = nil
+            origin = nil
+        }
     }
 
     /// The name the server gives its session cookie.
@@ -141,7 +189,7 @@ enum Auth {
      happily as from the header — it is what the web client uses.
      */
     static func cookies(for server: String) -> [HTTPCookie] {
-        guard let token,
+        guard let token, isIssuer(URL(string: server)),
               let comps = URLComponents(string: server),
               let host = comps.host
         else { return [] }

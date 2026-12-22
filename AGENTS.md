@@ -72,6 +72,22 @@ xcodebuild -project ChitraMac.xcodeproj -scheme ChitraMac CODE_SIGNING_ALLOWED=N
 
 `ContentHash.swift` must match `quick_hash` in `server/app.py` bit for bit: local copies are deleted only when the server confirms that hash.
 
+### Tests
+
+```bash
+make test-all                    # every category this machine can run, one summary table
+make test-all ONLY=unit,edge     # a subset; see the Makefile for the category names
+make repeat-runs                 # every suite 5x in random order, reports flaky tests
+make mutation                    # mutmut on the core logic (slow)
+make traceability                # regenerate docs/testing/traceability.md
+```
+
+Server tests are pytest under `server/tests/` by category, tagged with the
+requirement they cover (`@pytest.mark.req("REQ-…")`, ids in
+`docs/testing/requirements.md`); Kotlin/Swift tests carry a `// REQ-…`
+comment. Log a confirmed product bug in `docs/testing/bugs.md` before fixing
+it, and add a regression test that fails without the fix.
+
 ## Architecture
 
 ### Data model — everything lives in one SQLite DB
@@ -114,7 +130,7 @@ Clients: the web app, Android and iOS are all wired (sign-in prompt on 401, Lock
 
 - `api/PhotoApi.kt` — Retrofit interface, base URL from `SettingsRepository` DataStore preference (`server_url`, default hardcoded to `http://192.168.68.74:8000`). All thumbnail/full/stream URLs are built via `Urls` helpers, not Retrofit calls.
 - `ui/PhotosApp.kt` — single-activity Compose nav using a sealed `Route` interface (no Nav library). `GalleryViewModel` drives state.
-- `data/BackupWorker.kt` — `PeriodicWorkRequest` (15 min, unmetered + battery-not-low). Tracks last-seen `MediaStore._ID` in DataStore and uploads new images/videos in chunks of 10 via `Uploader`.
+- `data/BackupWorker.kt` — one worker, three triggers: a 15-minute periodic sweep (Wi-Fi-only or any network, battery-not-low), a one-shot job when MediaStore gains a photo, and "Back up now". `BackupPlanner` picks what to send from the chosen folders (buckets) and the per-server `UploadLedger`; `/api/upload/check` skips what the library already holds (content hash); `Uploader` sends originals read with `ACCESS_MEDIA_LOCATION`, so GPS survives. Files the server refuses are recorded in the ledger and not re-sent.
 - `MapScreen.kt` uses osmdroid; cleartext HTTP is allowed (`usesCleartextTraffic="true"`) for LAN access to the server.
 - Min SDK 24, target/compile SDK 34, JVM target 17, Kotlin 2.0.20, Compose BOM 2024.09.
 
@@ -124,3 +140,4 @@ Clients: the web app, Android and iOS are all wired (sign-in prompt on 401, Lock
 - When adding `media` columns, write the `ALTER TABLE` via `_add_column_if_missing` in `init_db` — old DBs in the wild won't have a fresh schema.
 - After mutating a photo file in place (`edit`, `rotate`), the code deletes the cached thumb and bumps `media.edit_version` so clients can cache-bust. Preserve that pattern for new mutating endpoints.
 - `MEDIA_ROOT` defaults to a hardcoded user-specific path; treat the env var as required in any new entrypoints.
+- Open a library file through `_library_file(row["path"])` (None when it is gone or a link leads out of `MEDIA_ROOT`), and send originals with `download_name=_download_name(p)`: new routes that read, render, rewrite or serve files must keep both (BUG-050, BUG-052 in `docs/testing/bugs.md`).

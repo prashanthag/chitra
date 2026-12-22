@@ -1,0 +1,11 @@
+{
+ "auth_required": true,
+ "can_delete": true,
+ "unlock_idle_seconds": 60,
+ "unlocked": false,
+ "user": {
+  "id": 1,
+  "name": "ana",
+  "role": "admin"
+ }
+}

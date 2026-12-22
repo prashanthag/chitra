@@ -1,0 +1,112 @@
+{
+ "when": "2026-09-22 21:00:45",
+ "python_coverage": 92.3,
+ "results": {
+  "unit": {
+   "passed": 306,
+   "failed": 0,
+   "skipped": 0,
+   "total": 306,
+   "status": "PASS",
+   "seconds": 9.4,
+   "log": "server/cache/qa/unit.log"
+  },
+  "edge": {
+   "passed": 196,
+   "failed": 0,
+   "skipped": 0,
+   "total": 196,
+   "status": "PASS",
+   "seconds": 9.9,
+   "log": "server/cache/qa/edge.log"
+  },
+  "integration": {
+   "passed": 376,
+   "failed": 0,
+   "skipped": 0,
+   "total": 376,
+   "status": "PASS",
+   "seconds": 13.5,
+   "log": "server/cache/qa/integration.log"
+  },
+  "e2e": {
+   "passed": 53,
+   "failed": 0,
+   "skipped": 0,
+   "total": 53,
+   "status": "PASS",
+   "seconds": 24.9,
+   "log": "server/cache/qa/e2e.log"
+  },
+  "security": {
+   "passed": 189,
+   "failed": 0,
+   "skipped": 0,
+   "total": 189,
+   "status": "PASS",
+   "seconds": 9.3,
+   "log": "server/cache/qa/security.log"
+  },
+  "performance": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "total": 11,
+   "status": "PASS",
+   "seconds": 6.7,
+   "log": "server/cache/qa/performance.log"
+  },
+  "accessibility": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "total": 10,
+   "status": "PASS",
+   "seconds": 12.4,
+   "log": "server/cache/qa/accessibility.log"
+  },
+  "android-unit": {
+   "passed": 44,
+   "failed": 0,
+   "skipped": 0,
+   "total": 44,
+   "status": "PASS",
+   "seconds": 4.9,
+   "branch_coverage": 4.2,
+   "log": "server/cache/qa/android-unit.log"
+  },
+  "android-e2e": {
+   "passed": 30,
+   "failed": 0,
+   "skipped": 0,
+   "total": 30,
+   "status": "PASS",
+   "seconds": 308.6,
+   "log": "server/cache/qa/android-e2e.log"
+  },
+  "ios-logic": {
+   "passed": 40,
+   "failed": 0,
+   "skipped": 0,
+   "total": 40,
+   "status": "PASS",
+   "seconds": 5.8,
+   "log": "server/cache/qa/ios-logic.log"
+  },
+  "static-security": {
+   "status": "PASS",
+   "seconds": 60.8,
+   "open": 0,
+   "triaged": 23,
+   "by_tool": {
+    "bandit": 12,
+    "semgrep": 11,
+    "pip-audit": 0,
+    "osv": 0
+   },
+   "note": "0 open, 23 triaged findings",
+   "open_findings": [],
+   "log": "server/cache/qa/static-security.log"
+  }
+ }
+}

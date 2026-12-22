@@ -1,0 +1,24 @@
+{
+ "items": [
+  {
+   "added_at": 1790110933.1884358,
+   "album": "uploads",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 48,
+   "id": "4b93a181663f4227",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "IMG_0001.jpg",
+   "size": 1422,
+   "taken_at": 1790110933.186424,
+   "trashed_at": null,
+   "width": 64
+  }
+ ],
+ "page": 1,
+ "per_page": 60,
+ "total": 1
+}

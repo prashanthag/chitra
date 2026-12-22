@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ContentHashTest {
+    // REQ-HASH-001 REQ-AND-033
     @Test
     fun `matches the server's quick_hash vectors`() {
         // Same vectors as server/tests/test_api.py ContentHashTests.
@@ -12,6 +13,7 @@ class ContentHashTest {
         assertEquals("a5c35e5d848a9c891a479ebaeb7083b71e8bee487416b56f2333dca466e9f7e6", ContentHash.of("hello chitra".toByteArray()))
     }
 
+    // REQ-HASH-001 REQ-AND-033
     @Test
     fun `tail never overlaps the head`() {
         // A file just over the head size: tail starts at HEAD, not size - TAIL.

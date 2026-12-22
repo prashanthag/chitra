@@ -1,0 +1,15 @@
+[
+ {
+  "count": 1,
+  "cover": null,
+  "cover_id": null,
+  "created_at": 1790110933.7430196,
+  "id": 1,
+  "locked": true,
+  "name": "Private",
+  "private_to": 1,
+  "sealed": true,
+  "share_token": null,
+  "updated_at": 1790110933.7430196
+ }
+]

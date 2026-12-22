@@ -26,12 +26,14 @@ class BackupPlannerTest {
         item(6, camera, size = 4_000, added = 70),  // launcher-icon sized
     )
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `only selected folders are uploaded`() {
         val plan = BackupPlanner.plan(roll, emptySet(), BackupOptions(setOf(camera)))
         assertEquals(listOf(2L, 3L, 1L), plan.map { it.id })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `adding a folder later backfills it`() {
         val plan = BackupPlanner.plan(roll, emptySet(), BackupOptions(setOf(camera, shots)))
@@ -39,18 +41,21 @@ class BackupPlannerTest {
         assertTrue(plan.none { it.bucketId == wa })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `already uploaded items are skipped`() {
         val plan = BackupPlanner.plan(roll, setOf(2L, 3L), BackupOptions(setOf(camera)))
         assertEquals(listOf(1L), plan.map { it.id })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `videos can be excluded`() {
         val plan = BackupPlanner.plan(roll, emptySet(), BackupOptions(setOf(camera), includeVideos = false))
         assertEquals(listOf(2L, 1L), plan.map { it.id })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `tiny files are ignored`() {
         val plan = BackupPlanner.plan(roll, emptySet(), BackupOptions(setOf(camera)))
@@ -59,17 +64,20 @@ class BackupPlannerTest {
         assertTrue(lenient.any { it.id == 6L })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `newest first so fresh photos land before the backlog`() {
         val plan = BackupPlanner.plan(roll, emptySet(), BackupOptions(setOf(camera, shots, wa)))
         assertEquals(listOf(5L, 2L, 4L, 3L, 1L), plan.map { it.id })
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `no folders selected means nothing is uploaded`() {
         assertEquals(emptyList<DeviceItem>(), BackupPlanner.plan(roll, emptySet(), BackupOptions(emptySet())))
     }
 
+    // REQ-AND-031 REQ-AND-032
     @Test
     fun `default selection is the Camera folder, else the first folder`() {
         val buckets = listOf(

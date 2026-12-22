@@ -59,6 +59,7 @@ final class AuthSession: ObservableObject {
 
     func login(serverURL: String, name: String, password: String) async throws {
         let response = try await PhotoAPI(baseUrl: serverURL).login(name: name, password: password)
+        Auth.origin = serverURL          // the token belongs to this server only
         Auth.token = response.token
         remember(response.user)
         needsLogin = false

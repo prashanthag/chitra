@@ -1,0 +1,7 @@
+{
+ "auth_required": false,
+ "can_delete": true,
+ "unlock_idle_seconds": 60,
+ "unlocked": false,
+ "user": null
+}

@@ -3,6 +3,7 @@ import XCTest
 
 final class UrlsTests: XCTestCase {
 
+    // REQ-IOS-003 REQ-THUMB-005
     func testThumbURLCarriesTheEditVersionAndToleratesATrailingSlash() {
         // No version known: unversioned (the server gives it a short max-age).
         XCTAssertEqual("http://h:1/api/media/abc/thumb", Urls.thumb("http://h:1", "abc"))
@@ -13,6 +14,7 @@ final class UrlsTests: XCTestCase {
         XCTAssertEqual("http://h:1/api/media/abc/preview?v=2", Urls.preview("http://h:1", "abc", version: 2))
     }
 
+    // REQ-IOS-003 REQ-THUMB-005
     func testOtherURLsKeepTheirShape() {
         XCTAssertEqual("http://h:1/api/media/abc/full?as=jpeg", Urls.full("http://h:1", "abc", asJpeg: true))
         XCTAssertEqual("http://h:1/api/media/abc/stream.mp4", Urls.stream("http://h:1/", "abc"))

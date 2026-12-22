@@ -19,6 +19,7 @@ object SettingsKeys {
     val SERVER_URL = stringPreferencesKey("server_url")
     val SESSION_TOKEN = stringPreferencesKey("session_token")
     val USER_NAME = stringPreferencesKey("user_name")
+    val SESSION_ORIGIN = stringPreferencesKey("session_origin")   // the address that issued the token
     val BACKUP_ENABLED = booleanPreferencesKey("backup_enabled")
     val BACKUP_LAST_ID = longPreferencesKey("backup_last_id")   // legacy cursor, unused
     val BACKUP_BUCKETS = stringSetPreferencesKey("backup_buckets")
@@ -43,17 +44,30 @@ data class BackupPrefs(
 )
 
 class SettingsRepository(private val context: Context) {
+    /** Always a usable address: stored values are normalised on the way out too. */
     val serverUrl: Flow<String> = context.settingsDataStore.data.map { prefs ->
-        prefs[SettingsKeys.SERVER_URL] ?: DEFAULT_SERVER_URL
+        com.buildapp.photos.api.ServerUrl.normalize(prefs[SettingsKeys.SERVER_URL]) ?: DEFAULT_SERVER_URL
     }
     val sessionToken: Flow<String?> = context.settingsDataStore.data.map { it[SettingsKeys.SESSION_TOKEN] }
     val userName: Flow<String?> = context.settingsDataStore.data.map { it[SettingsKeys.USER_NAME] }
 
+    /** The address the stored token was issued by (older installs: the current address). */
+    val sessionOrigin: Flow<String?> = context.settingsDataStore.data.map {
+        it[SettingsKeys.SESSION_ORIGIN]
+            ?: com.buildapp.photos.api.ServerUrl.normalize(it[SettingsKeys.SERVER_URL]) ?: DEFAULT_SERVER_URL
+    }
+
+    /** Signs in to (or, with null, out of) the current server address. */
     suspend fun setSession(token: String?, userName: String?) {
+        var origin: String? = null
         context.settingsDataStore.edit {
+            origin = if (token == null) null
+                else com.buildapp.photos.api.ServerUrl.normalize(it[SettingsKeys.SERVER_URL]) ?: DEFAULT_SERVER_URL
             if (token == null) it.remove(SettingsKeys.SESSION_TOKEN) else it[SettingsKeys.SESSION_TOKEN] = token
             if (userName == null) it.remove(SettingsKeys.USER_NAME) else it[SettingsKeys.USER_NAME] = userName
+            if (origin == null) it.remove(SettingsKeys.SESSION_ORIGIN) else it[SettingsKeys.SESSION_ORIGIN] = origin!!
         }
+        com.buildapp.photos.api.Auth.origin = origin
         com.buildapp.photos.api.Auth.token = token
     }
 
@@ -77,8 +91,26 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    suspend fun setServerUrl(url: String) {
-        context.settingsDataStore.edit { it[SettingsKeys.SERVER_URL] = url }
+    /** Stores the normalised address; false (nothing stored) when it is not one. */
+    suspend fun setServerUrl(url: String): Boolean {
+        val normalized = com.buildapp.photos.api.ServerUrl.normalize(url) ?: return false
+        var signedOut = false
+        context.settingsDataStore.edit {
+            val origin = it[SettingsKeys.SESSION_ORIGIN]
+                ?: com.buildapp.photos.api.ServerUrl.normalize(it[SettingsKeys.SERVER_URL]) ?: DEFAULT_SERVER_URL
+            // A session belongs to the server that issued it: another address
+            // must never receive it, so switching servers signs out.
+            if (it[SettingsKeys.SESSION_TOKEN] != null && origin != normalized) {
+                it.remove(SettingsKeys.SESSION_TOKEN); it.remove(SettingsKeys.USER_NAME); it.remove(SettingsKeys.SESSION_ORIGIN)
+                signedOut = true
+            }
+            it[SettingsKeys.SERVER_URL] = normalized
+        }
+        if (signedOut) {
+            com.buildapp.photos.api.Auth.token = null
+            com.buildapp.photos.api.Auth.origin = null
+        }
+        return true
     }
 
     suspend fun setBackupEnabled(enabled: Boolean) {

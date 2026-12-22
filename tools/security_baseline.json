@@ -1,0 +1,124 @@
+{
+ "_comment": "Static-analysis findings reviewed and accepted, each with the reason. Key format is printed by tools/security_scan.py for every open finding.",
+ "bandit": [
+  {
+   "key": "B324:server/app.py:return hashlib.sha1(str(path).encode(\"utf-8\")).hexdigest()[:16]",
+   "where": "server/app.py:283",
+   "reason": "SHA-1 derives a stable item id from the file path (not a security use); the id is not secret."
+  },
+  {
+   "key": "B608:server/app.py:conn.execute(f\"DELETE FROM {table} WHERE media_id = ?\", (mid,))",
+   "where": "server/app.py:821",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"UPDATE media SET private_to = ?, share_token = NULL WHERE {where} AND private_to IS NULL\",",
+   "where": "server/app.py:1510",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"\"\"SELECT {_VIEWER_COLS},",
+   "where": "server/app.py:1849",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"SELECT id,name,kind,ext,mime,size,taken_at,width,height,album, m.edit_version, \"",
+   "where": "server/app.py:1947",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:for r in db().execute(f\"SELECT id, private_to FROM media WHERE id IN ({marks})\", chunk):",
+   "where": "server/app.py:2010",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"\"\"SELECT COUNT(*) FROM album_media am JOIN media m ON m.id = am.media_id",
+   "where": "server/app.py:2889",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"\"\"SELECT m.id FROM album_media am JOIN media m ON m.id = am.media_id",
+   "where": "server/app.py:2900",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"\"\"SELECT {_ALBUM_ITEM_COLS}",
+   "where": "server/app.py:3013",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:db().execute(f\"SELECT 1 FROM {t} LIMIT 1\")",
+   "where": "server/app.py:3491",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B608:server/app.py:f\"\"\"SELECT {_VIEWER_COLS}",
+   "where": "server/app.py:3539",
+   "reason": "SQL built from code constants only (column lists, fixed table names, '?' placeholder strings, int()-cast ids); every user value is a bound parameter. Covered by tests/security/test_injection_and_escaping.py and tests/unit/test_helpers.py::test_visibility_sql_fragments."
+  },
+  {
+   "key": "B104:server/app.py:host = os.environ.get(\"HOST\", \"0.0.0.0\")",
+   "where": "server/app.py:3841",
+   "reason": "Binding 0.0.0.0 is intended: phones on the LAN connect to it. HOST overrides it."
+  }
+ ],
+ "semgrep": [
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:android/e2e/e2e.py:p = subprocess.Popen([EMU, \"-avd\", AVD, \"-no-window\", \"-no-audio\", \"-no-boot-anim\",",
+   "where": "android/e2e/e2e.py:180",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:android/e2e/e2e.py:data = subprocess.run([ADB, \"exec-out\", \"screencap\", \"-p\"], capture_output=True, timeout=60).stdout",
+   "where": "android/e2e/e2e.py:241",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:android/e2e/e2e.py:r = subprocess.run([PY, str(SERVER / \"tests/bench_latency.py\"), f\"http://127.0.0.1:{PORT}\",",
+   "where": "android/e2e/e2e.py:454",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:android/e2e/e2e.py:log = subprocess.run([ADB, \"logcat\", \"-d\", \"-v\", \"time\"], capture_output=True, text=True, timeout=60",
+   "where": "android/e2e/e2e.py:548",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "insecure-hash-algorithm-sha1:server/app.py:return hashlib.sha1(str(path).encode(\"utf-8\")).hexdigest()[:16]",
+   "where": "server/app.py:283",
+   "reason": "Same line as Bandit B324: SHA-1 of a path as an item id, not a signature."
+  },
+  {
+   "key": "nan-injection:server/app.py:v = float(raw)",
+   "where": "server/app.py:1139",
+   "reason": "The flagged float() is _float_arg, which rejects NaN and infinity on the next line (400)."
+  },
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:server/gpu.py:return subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0",
+   "where": "server/gpu.py:101",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "dangerous-subprocess-use-tainted-env-args:tools/mutation.py:subprocess.run([MUTMUT, \"run\", \"--max-children\", workers, *select], cwd=SERVER, env=env)",
+   "where": "tools/mutation.py:32",
+   "reason": "argv lists (no shell) built from constants and the operator's own environment or command line; not reachable from a request."
+  },
+  {
+   "key": "use-defused-xml-parse:tools/test_all.py:root = ET.parse(path).getroot()",
+   "where": "tools/test_all.py:67",
+   "reason": "Parses JUnit XML the test run itself just wrote; not untrusted input."
+  },
+  {
+   "key": "use-defused-xml-parse:tools/test_all.py:r = ET.parse(report).getroot()",
+   "where": "tools/test_all.py:104",
+   "reason": "Parses JUnit XML the test run itself just wrote; not untrusted input."
+  },
+  {
+   "key": "use-defused-xml-parse:tools/repeat_runs.py:for case in ET.parse(path).getroot().iter(\"testcase\"):",
+   "where": "tools/repeat_runs.py:54",
+   "reason": "Parses JUnit XML the test run itself just wrote; not untrusted input."
+  }
+ ],
+ "pip-audit": [],
+ "osv": []
+}

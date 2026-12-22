@@ -41,7 +41,8 @@ check("plain album not locked", !plainAlbum.locked && !plainAlbum.sealed)
 check("locked listing asks for the password", Auth.isLockedContent("/api/media?locked=1&page=2"))
 check("plain listing means signed out", !Auth.isLockedContent("/api/media?page=2"))
 check("unlock itself is not locked content", !Auth.isLockedContent("/api/locked/unlock"))
-let savedToken = Auth.token
+let savedToken = Auth.token, savedOrigin = Auth.origin
+Auth.origin = "http://h:1"
 Auth.token = nil
 var anonymousRequest = URLRequest(url: URL(string: "http://h:1/api/media")!)
 Auth.apply(to: &anonymousRequest)
@@ -50,8 +51,16 @@ Auth.token = "abc123"
 var signedRequest = URLRequest(url: URL(string: "http://h:1/api/media")!)
 Auth.apply(to: &signedRequest)
 check("bearer header", signedRequest.value(forHTTPHeaderField: "Authorization") ?? "", "Bearer abc123")
-check("headers dict", Auth.headers()["Authorization"] ?? "", "Bearer abc123")
+check("headers dict", Auth.headers(for: URL(string: "http://h:1/api")!)["Authorization"] ?? "", "Bearer abc123")
+check("no header for another server", Auth.headers(for: URL(string: "http://other:1/api")!).isEmpty)
+check("no cookie for another server", Auth.cookies(for: "http://other:1").isEmpty)
+Auth.origin = nil
+if UserDefaults.standard.string(forKey: "server_url") == nil {
+    check("old session on the default address is still sent",
+          !Auth.headers(for: URL(string: Auth.defaultServer + "/api/media")!).isEmpty)
+}
 Auth.token = savedToken
+Auth.origin = savedOrigin
 
 print("— ContentHash (server quick_hash vectors) —")
 let big = Data((0..<3_000_000).map { UInt8($0 % 251) })

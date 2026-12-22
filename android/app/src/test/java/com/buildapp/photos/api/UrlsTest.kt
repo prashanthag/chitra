@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UrlsTest {
+    // REQ-AND-006 REQ-THUMB-005
     @Test
     fun `thumb url carries the edit version and tolerates a trailing slash`() {
         // No version known: unversioned (server gives it a short max-age).
@@ -15,6 +16,7 @@ class UrlsTest {
         assertEquals("http://h:1/api/media/abc/preview?v=2", Urls.preview("http://h:1", "abc", 2))
     }
 
+    // REQ-AND-006 REQ-THUMB-005
     @Test
     fun `other urls keep their shape`() {
         assertEquals("http://h:1/api/media/abc/full?as=jpeg", Urls.full("http://h:1", "abc", asJpeg = true))

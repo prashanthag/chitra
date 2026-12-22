@@ -1,0 +1,11 @@
+{
+ "auth_required": true,
+ "can_delete": false,
+ "unlock_idle_seconds": 60,
+ "unlocked": false,
+ "user": {
+  "id": 3,
+  "name": "kit",
+  "role": "member"
+ }
+}

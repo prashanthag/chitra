@@ -12,6 +12,8 @@
     <!-- Android 14 "Select photos" partial access; the worker already honours it. -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Backups keep each photo's location (Android 10+ strips it otherwise). -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
                      android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -47,7 +49,12 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.Photos">
+            android:theme="@style/Theme.Photos"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode">
+            <!-- Compose re-lays out the same screen on rotation, fold and dark-mode
+                 changes. Recreating the activity lost the current tab and screen while
+                 the view model kept its filter, so the Locked folder's photos landed on
+                 the Photos tab. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -6,6 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CloudUpload
@@ -122,6 +125,12 @@ private sealed interface Route {
 
 /** Bottom navigation destinations of the home screen. */
 private enum class Tab(val label: String) { PHOTOS("Photos"), SEARCH("Search"), COLLECTIONS("Collections") }
+
+private fun tabIcon(t: Tab) = when (t) {
+    Tab.PHOTOS -> Icons.Default.Photo
+    Tab.SEARCH -> Icons.Default.Search
+    Tab.COLLECTIONS -> Icons.Default.Collections
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -379,20 +388,46 @@ fun PhotosApp(vm: GalleryViewModel = viewModel()) {
         else -> Unit
     }
 
+    // One batch at a time: a pick made mid-upload used to be silently discarded.
+    val onUpload: () -> Unit = {
+        if (state.upload?.running == true) {
+            scope.launch { snackbar.showSnackbar("Still uploading the last batch") }
+        } else pickMedia.launch(
+            androidx.activity.result.PickVisualMediaRequest(
+                ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+            ),
+        )
+    }
+    val onTab: (Tab) -> Unit = { t ->
+        if (tab == Tab.SEARCH && t != Tab.SEARCH) vm.setQuery("")
+        tab = t
+    }
+    // A short screen (a phone on its side) gets a navigation rail carrying
+    // the upload button instead of a bottom bar and a floating button, so
+    // the photos, not the chrome, fill the height.
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
+    Row(Modifier.fillMaxSize()) {
+    if (compactHeight) NavigationRail(
+        header = {
+            if (tab == Tab.PHOTOS) FloatingActionButton(onClick = onUpload) {
+                Icon(Icons.Default.Add, contentDescription = "Upload")
+            }
+        },
+    ) {
+        Tab.entries.forEach { t ->
+            NavigationRailItem(
+                selected = tab == t,
+                onClick = { onTab(t) },
+                icon = { Icon(tabIcon(t), contentDescription = t.label) },
+                label = { Text(t.label) },
+            )
+        }
+    }
     Scaffold(
+        modifier = Modifier.weight(1f),
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (tab == Tab.PHOTOS) FloatingActionButton(onClick = {
-                // One batch at a time: a pick made mid-upload used to be
-                // silently discarded.
-                if (state.upload?.running == true) {
-                    scope.launch { snackbar.showSnackbar("Still uploading the last batch") }
-                } else pickMedia.launch(
-                    androidx.activity.result.PickVisualMediaRequest(
-                        ActivityResultContracts.PickVisualMedia.ImageAndVideo,
-                    ),
-                )
-            }) {
+            if (!compactHeight && tab == Tab.PHOTOS) FloatingActionButton(onClick = onUpload) {
                 Icon(Icons.Default.Add, contentDescription = "Upload")
             }
         },
@@ -417,24 +452,12 @@ fun PhotosApp(vm: GalleryViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            NavigationBar {
+            if (!compactHeight) NavigationBar {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = {
-                            if (tab == Tab.SEARCH && t != Tab.SEARCH) vm.setQuery("")
-                            tab = t
-                        },
-                        icon = {
-                            Icon(
-                                when (t) {
-                                    Tab.PHOTOS -> Icons.Default.Photo
-                                    Tab.SEARCH -> Icons.Default.Search
-                                    Tab.COLLECTIONS -> Icons.Default.Collections
-                                },
-                                contentDescription = t.label,
-                            )
-                        },
+                        onClick = { onTab(t) },
+                        icon = { Icon(tabIcon(t), contentDescription = t.label) },
                         label = { Text(t.label) },
                     )
                 }
@@ -456,12 +479,16 @@ fun PhotosApp(vm: GalleryViewModel = viewModel()) {
                             )
                         }
                     }
-                    state.memories?.takeIf { it.groups.isNotEmpty() }?.let { mem ->
-                        MemoriesRow(memories = mem, serverUrl = state.serverUrl, onClick = { staticViewer = listOf(it) to 0 })
-                    }
+                    // Memories are the grid's first row: they scroll away like
+                    // the month headers instead of holding a third of a
+                    // landscape screen.
+                    val memories = state.memories?.takeIf { it.groups.isNotEmpty() }
                     GalleryBody(state = state, uploadsFeed = false,
                         onItemClick = { m -> liveViewerIndex = state.items.indexOfFirst { it.id == m.id }.coerceAtLeast(0) },
-                        onLoadMore = { vm.loadNext() }, onRetry = { vm.refresh() }, onSettings = { route = Route.Settings })
+                        onLoadMore = { vm.loadNext() }, onRetry = { vm.refresh() }, onSettings = { route = Route.Settings },
+                        header = memories?.let { mem ->
+                            { MemoriesRow(memories = mem, serverUrl = state.serverUrl, onClick = { staticViewer = listOf(it) to 0 }) }
+                        })
                 }
                 Tab.SEARCH -> {
                     SearchBar(
@@ -492,9 +519,11 @@ fun PhotosApp(vm: GalleryViewModel = viewModel()) {
                     signedIn = vm.isAdmin,
                     canDelete = vm.canDelete,
                     onLocked = { unlockThen = { route = Route.Collection(Filter.LOCKED) } },
+                    onSignedOut = { vm.requireLogin() },
                 )
             }
         }
+    }
     }
 
     liveViewerIndex?.let { idx ->
@@ -783,6 +812,7 @@ private fun GalleryBody(
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize()) {
         when {
@@ -796,7 +826,7 @@ private fun GalleryBody(
             }
             else -> Gallery(
                 items = state.items, serverUrl = state.serverUrl, uploadsFeed = uploadsFeed,
-                onItemClick = onItemClick, onLoadMore = onLoadMore,
+                onItemClick = onItemClick, onLoadMore = onLoadMore, header = header,
             )
         }
     }
@@ -819,15 +849,21 @@ private fun CollectionsTab(
     signedIn: Boolean = false,
     onLocked: () -> Unit = {},
     canDelete: Boolean = true,
+    onSignedOut: () -> Unit = {},
 ) {
     val api = remember(serverUrl) { PhotoApi.create(serverUrl) }
     var userAlbums by remember(serverUrl) { mutableStateOf<List<UserAlbum>>(emptyList()) }
     var albums by remember(serverUrl) { mutableStateOf<List<Album>>(emptyList()) }
     var clusters by remember(serverUrl) { mutableStateOf<List<Cluster>>(emptyList()) }
     LaunchedEffect(serverUrl) {
-        userAlbums = runCatching { api.userAlbums() }.getOrDefault(emptyList())
-        albums = runCatching { api.albums() }.getOrDefault(emptyList())
-        clusters = runCatching { api.clusters() }.getOrDefault(emptyList())
+        // A 401 is an ended session, not an empty library: ask to sign in.
+        fun <T> orEmpty(r: Result<List<T>>): List<T> {
+            if ((r.exceptionOrNull() as? retrofit2.HttpException)?.code() == 401) onSignedOut()
+            return r.getOrDefault(emptyList())
+        }
+        userAlbums = orEmpty(runCatching { api.userAlbums() })
+        albums = orEmpty(runCatching { api.albums() })
+        clusters = orEmpty(runCatching { api.clusters() })
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SectionHeader("Albums", onSeeAll = onAlbums)
@@ -943,6 +979,7 @@ internal fun Gallery(
     onItemClick: (MediaItem) -> Unit,
     onLoadMore: () -> Unit,
     uploadsFeed: Boolean = false,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val gridState = rememberLazyGridState()
     LaunchedEffect(gridState, items.size) {
@@ -977,6 +1014,7 @@ internal fun Gallery(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        if (header != null) item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
         sectioned.forEachIndexed { idx, (label, m) ->
             if (label != null) {
                 item(

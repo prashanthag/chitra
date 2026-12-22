@@ -1,0 +1,38 @@
+{
+ "items": [
+  {
+   "album": "Pixel 8",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 64,
+   "id": "76616b5590ea3fed",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "beach.jpg",
+   "size": 2094,
+   "taken_at": 1718470800.0,
+   "trashed_at": null,
+   "width": 96
+  },
+  {
+   "album": "Scans",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 48,
+   "id": "cd465e80ef8f74cb",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "memory.jpg",
+   "size": 1422,
+   "taken_at": 1758567600.0,
+   "trashed_at": null,
+   "width": 64
+  }
+ ],
+ "q": "sea",
+ "total": 2
+}

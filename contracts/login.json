@@ -1,0 +1,9 @@
+{
+ "ok": true,
+ "token": "ttttttttttttttttttttttttttttttttttttttttttt",
+ "user": {
+  "id": 1,
+  "name": "ana",
+  "role": "admin"
+ }
+}

@@ -1,0 +1,27 @@
+[run]
+branch = True
+source =
+    app
+    gpu
+    face_indexer
+    clip_indexer
+    recluster
+    gps_backfill
+    prewarm_thumbs
+# Subprocesses (live-server E2E tests) report too when COVERAGE_PROCESS_START is set.
+parallel = True
+concurrency = thread
+# Measure the live server the E2E tests start, and save its data when it is
+# stopped with SIGTERM.
+patch = subprocess
+sigterm = True
+
+[report]
+show_missing = True
+skip_covered = False
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+
+[html]
+directory = cache/coverage-html

@@ -132,6 +132,8 @@ fun SettingsScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
+        // Only the photo permission decides: granting notifications (or the
+        // location in photos) alone must not switch backup on.
         hasPerm = BackupWorker.hasMediaPermission(context)
         if (hasPerm) enableBackup()
         else android.widget.Toast.makeText(context, "Photos permission needed for backup", android.widget.Toast.LENGTH_SHORT).show()

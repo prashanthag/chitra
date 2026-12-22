@@ -326,7 +326,9 @@ def onnx_providers() -> tuple[list[str], int]:
     if forced == "cpu" or os.environ.get("USE_CUDA", "1") == "0":
         return ["CPUExecutionProvider"], -1
     if forced and forced != "auto":
-        want = _ONNX_ALIASES.get(forced, forced)
+        # An alias ("nvidia") or a provider's own name, in any case
+        # ("CUDAExecutionProvider"); `forced` was lower-cased above.
+        want = _ONNX_ALIASES.get(forced) or next((p for p in available if p.lower() == forced), forced)
         if want in available and want != "CPUExecutionProvider" and _onnx_works(want):
             return [want, "CPUExecutionProvider"], 0
         # Asked for something this build cannot do: say so by falling back

@@ -1,0 +1,17 @@
+{
+ "album": {
+  "count": 1,
+  "cover": "76616b5590ea3fed",
+  "cover_id": null,
+  "created_at": 1790110933.3675718,
+  "id": 1,
+  "locked": false,
+  "name": "Trip",
+  "private_to": null,
+  "sealed": false,
+  "share_token": "ttttttttttttttttttttttttttttttttttttttttttt",
+  "updated_at": 1790110933.3713534
+ },
+ "ok": true,
+ "removed": 1
+}

@@ -8,7 +8,6 @@ import com.buildapp.photos.api.Auth
 import com.buildapp.photos.api.IdsBody
 import com.buildapp.photos.api.MediaItem
 import com.buildapp.photos.api.PhotoApi
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.buildapp.photos.data.DebugHooks
 import com.buildapp.photos.data.SettingsRepository
 import com.buildapp.photos.data.Uploader
@@ -186,6 +185,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.filter == filter) return
         gen++
         endReached = false
+        // loading = false: a page still in flight belongs to the old list and
+        // is dropped when it lands; keeping the flag set made loadNext() skip
+        // the new list and left the spinner up for good.
         _state.update { it.copy(filter = filter, items = emptyList(), page = 0, loading = false, error = null) }
         loadNext()
     }
@@ -366,6 +368,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearAuthPrompts() { _state.update { it.copy(needLogin = false, needUnlock = false) } }
 
+    /** A screen outside the feed got a 401: the session has ended. */
+    fun requireLogin() { _state.update { it.copy(needLogin = true) } }
+
     /** Close the Locked folder for this session (idle timeout / leaving it). */
     fun relock() { viewModelScope.launch { runCatching { api?.lockLocked() } } }
 
@@ -387,21 +392,16 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setServerUrl(url: String) {
-        val trimmed = url.trim().trimEnd('/')
-        if (trimmed.toHttpUrlOrNull() == null) {
-            _state.update { it.copy(error = "Invalid server URL (must start with http:// or https://)") }
+        val normalized = com.buildapp.photos.api.ServerUrl.normalize(url)
+        if (normalized == null) {
+            _state.update { it.copy(error = "Not a server address: $url") }
             return
         }
         viewModelScope.launch {
             gen++   // a page still in flight from the old server must not land in the new list
-            if (trimmed != _state.value.serverUrl) {
-                // Never leak the previous server's session token to a different host.
-                Auth.token = null
-                settings.setSession(null, null)
-            }
-            settings.setServerUrl(trimmed)
-            api = PhotoApi.create(trimmed)
-            _state.value = GalleryState(serverUrl = trimmed)
+            settings.setServerUrl(normalized)
+            api = PhotoApi.create(normalized)
+            _state.value = GalleryState(serverUrl = normalized)
             refreshAuth()
             refresh()
         }

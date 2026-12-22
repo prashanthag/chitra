@@ -87,6 +87,7 @@ class BackupWorker(
         var sent = 0
         var dups = 0
         var failed = 0
+        var refused = 0
         // A backlog of any size runs as a foreground data-sync job with a
         // progress notification. Without it Android stops the job a couple
         // of minutes after the screen goes off and defers the next run to a
@@ -124,7 +125,7 @@ class BackupWorker(
                 // Real size alongside the hash: the name+size fallback on the
                 // server must not be fed a stale MediaStore size either.
                 val real = runCatching {
-                    ctx.contentResolver.openFileDescriptor(uri, "r")!!.use { pfd -> pfd.statSize }
+                    ctx.contentResolver.openFileDescriptor(Originals.uri(ctx, uri), "r")!!.use { pfd -> pfd.statSize }
                 }.getOrNull()?.takeIf { s -> s > 0 } ?: it.size
                 Uploader.CheckFile(it.name, real, ContentHash.of(ctx, uri))
             }).getOrNull()
@@ -156,6 +157,12 @@ class BackupWorker(
                 consecutiveFailures = 0
                 ledger.markUploaded(serverUrl, item, r.serverId, r.duplicate)
                 if (r.duplicate) dups++ else sent++
+            } else if (r.permanent) {
+                // The server will never take it (a RAW file, one over the
+                // size limit): record it so it is not re-sent every run, and
+                // do not let a run of them stop the backup of everything else.
+                ledger.markUploaded(serverUrl, item, null, duplicate = false)
+                refused++
             } else {
                 failed++
                 // A server that is down fails every file the same way; stop
@@ -170,6 +177,7 @@ class BackupWorker(
         val summary = buildString {
             append("Sent $sent")
             if (dups > 0) append(", $dups already on server")
+            if (refused > 0) append(", $refused not accepted by the server")
             if (failed > 0) append(", $failed failed")
             if (pending > 0 && failed == 0) append(", $pending waiting")
         }
@@ -258,9 +266,14 @@ class BackupWorker(
         fun requiredPermissions(): Array<String> = when {
             // Notifications are for the foreground backup's progress; the
             // backup runs without them if the user declines.
+            // ACCESS_MEDIA_LOCATION: without it Android 10+ strips GPS from
+            // every photo the backup reads (see Originals).
             Build.VERSION.SDK_INT >= 33 -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.POST_NOTIFICATIONS,
+                Manifest.permission.ACCESS_MEDIA_LOCATION, Manifest.permission.POST_NOTIFICATIONS,
+            )
+            Build.VERSION.SDK_INT >= 29 -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION,
             )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }

@@ -1,0 +1,58 @@
+{
+ "items": [
+  {
+   "added_at": 1790110933.592907,
+   "album": "uploads",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 48,
+   "id": "3bb708fbb7424c4c",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "IMG_0001.jpg",
+   "size": 1422,
+   "taken_at": 1790110933.5919929,
+   "trashed_at": null,
+   "width": 64
+  },
+  {
+   "added_at": 1790110933.625651,
+   "album": "Scans",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 48,
+   "id": "dfa7ae10937fc03c",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "memory.jpg",
+   "size": 1422,
+   "taken_at": 1758567600.0,
+   "trashed_at": null,
+   "width": 64
+  },
+  {
+   "added_at": 1790110933.660271,
+   "album": "Pixel 8",
+   "archived": 0,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "favorite": 0,
+   "height": 64,
+   "id": "67dd3c735cc6435c",
+   "kind": "photo",
+   "mime": "image/jpeg",
+   "name": "beach.jpg",
+   "size": 2094,
+   "taken_at": 1718470800.0,
+   "trashed_at": null,
+   "width": 96
+  }
+ ],
+ "page": 1,
+ "per_page": 60,
+ "total": 3
+}

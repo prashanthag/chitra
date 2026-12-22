@@ -43,7 +43,7 @@ object ContentHash {
      */
     @Suppress("UNUSED_PARAMETER")
     fun of(context: Context, uri: Uri, sizeHint: Long = -1): String? = runCatching {
-        context.contentResolver.openFileDescriptor(uri, "r")!!.use { pfd ->
+        context.contentResolver.openFileDescriptor(Originals.uri(context, uri), "r")!!.use { pfd ->
             FileInputStream(pfd.fileDescriptor).use { input ->
                 val ch = input.channel
                 val size = ch.size()

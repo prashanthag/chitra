@@ -1,8 +1,11 @@
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    jacoco
 }
 
 android {
@@ -13,13 +16,21 @@ android {
         applicationId = "com.buildapp.photos"
         minSdk = 24
         targetSdk = 34
-        versionCode = 17
-        versionName = "0.17"
+        versionCode = 21
+        versionName = "0.21"
+        // Launch-extra test hooks (data/DebugHooks.kt): only in the E2E build.
+        // A resource, not a BuildConfig field: that would add generated Java,
+        // and the javac step needs a full JDK (jlink) this build otherwise doesn't.
+        resValue("bool", "e2e_hooks", (project.findProperty("e2eHooks") == "true").toString())
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+        debug {
+            // JaCoCo for the JVM unit tests: createDebugUnitTestCoverageReport.
+            enableUnitTestCoverage = true
         }
     }
 
@@ -46,6 +57,23 @@ android {
         // Pure-Kotlin logic (BackupPlanner, Urls) runs on the JVM; Android
         // framework calls, if any leak in, return defaults instead of throwing.
         unitTests.isReturnDefaultValues = true
+        // Robolectric tests read the app's resources and manifest.
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Server responses recorded by the server test suite (contract tests).
+            it.systemProperty("contracts.dir", rootProject.file("../contracts").absolutePath)
+        }
+    }
+}
+
+// Robolectric runs app code through its own class loader. JaCoCo records it
+// only with the jacoco plugin applied (above) and these two settings;
+// without them Uploader, the ledger and the settings store showed 0%
+// although their tests run them.
+tasks.withType<Test>().configureEach {
+    extensions.findByType(JacocoTaskExtension::class.java)?.apply {
+        isIncludeNoLocationClasses = true
+        excludes = listOf("jdk.internal.*")
     }
 }
 
@@ -82,4 +110,8 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

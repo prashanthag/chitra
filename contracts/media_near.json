@@ -1,0 +1,21 @@
+{
+ "items": [
+  {
+   "album": "Pixel 8",
+   "distance_km": 0.529,
+   "edit_version": 0,
+   "ext": ".jpg",
+   "height": 64,
+   "id": "76616b5590ea3fed",
+   "kind": "photo",
+   "lat": 12.9716,
+   "lng": 77.5946,
+   "mime": "image/jpeg",
+   "name": "beach.jpg",
+   "size": 2094,
+   "taken_at": 1718470800.0,
+   "width": 96
+  }
+ ],
+ "total": 1
+}

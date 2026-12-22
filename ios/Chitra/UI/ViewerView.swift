@@ -443,7 +443,7 @@ private struct VideoPage: View {
         // Both, deliberately. The header authenticates the first request; the
         // cookie is what survives /play's 302, because AVFoundation drops
         // custom headers when it follows a redirect.
-        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": Auth.headers()]
+        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": Auth.headers(for: source)]
         let cookies = Auth.cookies(for: serverURL)
         if !cookies.isEmpty {
             options[AVURLAssetHTTPCookiesKey] = cookies

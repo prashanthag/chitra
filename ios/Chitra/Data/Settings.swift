@@ -18,7 +18,7 @@ struct BackupPrefs: Equatable {
 /// here one observable object is what the SwiftUI views bind to.
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
-    static let defaultServerURL = "http://192.168.68.74:8000"
+    static let defaultServerURL = Auth.defaultServer
 
     private enum Key {
         static let serverURL = "server_url"
@@ -67,6 +67,7 @@ final class SettingsStore: ObservableObject {
 
     func setServerURL(_ url: String) {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        Auth.serverChanged(to: trimmed)     // before saving: older sessions belong to the saved address
         defaults.set(trimmed, forKey: Key.serverURL)
         if Thread.isMainThread { serverURL = trimmed }
         else { DispatchQueue.main.async { self.serverURL = trimmed } }

@@ -135,6 +135,7 @@ interface PhotoApi {
     @GET("api/persons")
     suspend fun persons(): List<Person>
 
+    /** {"ok": true, "scan": {...}}: an object, not a map of strings. */
     @POST("api/rescan")
     suspend fun rescan(): Map<String, kotlinx.serialization.json.JsonElement>
 
@@ -162,7 +163,9 @@ interface PhotoApi {
     @retrofit2.http.HTTP(method = "POST", path = "api/media/{id}/edit", hasBody = true)
     suspend fun edit(
         @Path("id") id: String,
-        @retrofit2.http.Body params: Map<String, kotlinx.serialization.json.JsonElement>,
+        // Without @JvmSuppressWildcards Kotlin emits Map<String, ? extends
+        // JsonElement>, which Retrofit refuses to build: every edit threw.
+        @retrofit2.http.Body params: Map<String, @JvmSuppressWildcards kotlinx.serialization.json.JsonElement>,
     ): Map<String, kotlinx.serialization.json.JsonElement>
 
     @POST("api/media/{id}/revert")
@@ -220,9 +223,10 @@ object Urls {
         (if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/") + "api/media/$id/preview" +
             (if (version != null) "?v=$version" else "")
 
-    fun full(baseUrl: String, id: String, asJpeg: Boolean = false): String {
+    fun full(baseUrl: String, id: String, asJpeg: Boolean = false, version: String? = null): String {
         val base = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
-        return base + "api/media/$id/full" + if (asJpeg) "?as=jpeg" else ""
+        val query = listOfNotNull(if (asJpeg) "as=jpeg" else null, version?.let { "v=$it" })
+        return base + "api/media/$id/full" + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
     }
 
     fun stream(baseUrl: String, id: String): String =

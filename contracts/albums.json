@@ -1,0 +1,29 @@
+[
+ {
+  "album": "Pixel 8",
+  "count": 2,
+  "cover": "76616b5590ea3fed"
+ },
+ {
+  "album": "Scans",
+  "count": 4,
+  "cover": "9e82424dd21d5cc9"
+ },
+ {
+  "album": "iPhone",
+  "count": 1,
+  "cover": "70e882abfa322a32"
+ },
+ {
+  "album": "uploads",
+  "count": 1,
+  "cover": "4b93a181663f4227"
+ },
+ {
+  "album": "uploads",
+  "count": 1,
+  "cover": "4b93a181663f4227",
+  "device": "Galaxy Z Fold6",
+  "folder": "Camera"
+ }
+]

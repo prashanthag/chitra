@@ -1,0 +1,9 @@
+{
+ "cluster": {
+  "count": 2,
+  "id": 1,
+  "name": "Ana"
+ },
+ "merged_into": 1,
+ "ok": true
+}

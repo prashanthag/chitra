@@ -22,8 +22,16 @@ object DebugHooks {
     fun isDebuggable(ctx: Context) =
         (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
+    /**
+     * Only in the E2E build (`./gradlew assembleDebug -Pe2eHooks=true`, which
+     * e2e/e2e.py uses). The launcher activity is exported, so in any other
+     * build - including the debug APKs handed to phones - these extras would
+     * let any installed app redirect the backup and the session to itself.
+     */
+    fun enabled(ctx: Context) = ctx.resources.getBoolean(com.buildapp.photos.R.bool.e2e_hooks) && isDebuggable(ctx)
+
     suspend fun apply(ctx: Context, intent: Intent?) {
-        if (intent == null || !isDebuggable(ctx)) return
+        if (intent == null || !enabled(ctx)) return
         val settings = SettingsRepository(ctx)
         intent.getStringExtra("server_url")?.let { settings.setServerUrl(it) }
         // Sign in (accounts on the server): login_name + login_password.

@@ -13,7 +13,11 @@ class PhotosApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         // The session must be in place before the first image or API call.
-        Auth.token = runBlocking { SettingsRepository(this@PhotosApplication).sessionToken.first() }
+        val settings = SettingsRepository(this)
+        runBlocking {
+            Auth.origin = settings.sessionOrigin.first()
+            Auth.token = settings.sessionToken.first()
+        }
     }
 
     /** Coil's image loader sends the session header so thumbnails work once accounts exist. */

@@ -1,0 +1,23 @@
+{
+ "count": 2,
+ "items": [
+  {
+   "id": "14436df2a6934a23",
+   "indexed": true,
+   "kind": "photo",
+   "name": "new.jpg"
+  },
+  {
+   "indexed": false,
+   "name": "notes.txt",
+   "reason": "unsupported_ext"
+  },
+  {
+   "duplicate": true,
+   "id": "14436df2a6934a23",
+   "indexed": true,
+   "name": "again.jpg"
+  }
+ ],
+ "ok": true
+}

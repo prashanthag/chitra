@@ -25,9 +25,12 @@ enum ContentHash {
     static func of(_ bytes: Data) -> String {
         let size = Int64(bytes.count)
         let headSlice = bytes.prefix(head)
+        // Offsets from startIndex: a Data slice keeps its parent's indices,
+        // so bytes[tailStart...] read the wrong bytes of a slice.
         let tailStart = Int(max(Int64(head), size - Int64(tail)))
+        let from = bytes.startIndex + tailStart
         let tailSlice = size > Int64(head)
-            ? bytes[tailStart..<min(bytes.count, tailStart + tail)]
+            ? bytes[from..<min(bytes.endIndex, from + tail)]
             : Data()
         return of(size: size, head: Data(headSlice), tail: Data(tailSlice))
     }

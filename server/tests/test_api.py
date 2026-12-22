@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from pathlib import Path
 
 TMP = os.path.realpath(tempfile.mkdtemp(prefix="chitra-test-"))
 MEDIA = os.path.join(TMP, "media")
@@ -37,6 +38,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PIL import Image  # noqa: E402
 
 import app as chitra  # noqa: E402
+import pytest  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import support  # noqa: E402
+
+# app.py may already have been imported (pytest's conftest does it first),
+# in which case the environment above came too late: point it here.
+support.point_app_at(chitra, MEDIA, CACHE)
 
 
 def make_jpeg(path, color=(120, 40, 40)):
@@ -77,6 +86,24 @@ def id_of(name):
     return row[0]
 
 
+
+# The three files every test may rely on; anything else a test adds must be
+# gone when it ends, or tests that list the library exactly would pass or
+# fail depending on the order they happen to run in.
+FIXTURE_FILES = {"CameraX/one.jpg", "CameraX/two.jpg", "uploads/2026-08-08/up.jpg"}
+
+
+def _restore_fixture_library():
+    for p in list(Path(MEDIA).rglob("*")):
+        if p.is_file() and p.relative_to(MEDIA).as_posix() not in FIXTURE_FILES:
+            p.unlink()
+    chitra.scan_once()
+    conn = chitra.sqlite3.connect(chitra.DB_PATH)
+    for table in ("favorites", "person_media", "persons"):
+        conn.execute(f"DELETE FROM {table}")
+    conn.commit()
+    conn.close()
+
 def _drop_clusters_table():
     conn = chitra.sqlite3.connect(chitra.DB_PATH)
     conn.execute("DROP TABLE IF EXISTS clusters")
@@ -91,6 +118,7 @@ def _drop_clip_embedding():
     conn.close()
 
 
+@pytest.mark.req("REQ-UALB-001", "REQ-UALB-002", "REQ-UALB-003", "REQ-SHARE-003", "REQ-RO-001")
 class UserAlbumTests(unittest.TestCase):
     def _mk(self, name, ids=()):
         r = client.post("/api/user_albums", json={"name": name, "media_ids": list(ids)})
@@ -158,6 +186,7 @@ class UserAlbumTests(unittest.TestCase):
         client.delete(f"/api/user_albums/{r.get_json()['album']['id']}")
 
 
+@pytest.mark.req("REQ-AUTH-001", "REQ-AUTH-002", "REQ-AUTH-005", "REQ-AUTH-006", "REQ-AUTH-008", "REQ-LOCK-001", "REQ-LOCK-002", "REQ-LOCK-003", "REQ-LOCK-004", "REQ-LOCK-005", "REQ-LOCK-006", "REQ-LOCK-009", "REQ-SHARE-002", "REQ-TL-001", "REQ-TRASH-005")
 class AccountsAndLockTests(unittest.TestCase):
     """Accounts switch the server from open to login-only; a user's Locked
     folder hides items from every listing and every other account."""
@@ -278,13 +307,16 @@ class AccountsAndLockTests(unittest.TestCase):
         self.assertEqual(self.member.post("/api/media/unlock", json={"ids": [one]}).status_code, 401)
         # The window slides with use and closes after UNLOCK_IDLE_SECONDS idle.
         conn = chitra.sqlite3.connect(chitra.DB_PATH)
-        conn.execute("UPDATE sessions SET unlocked_until = ? WHERE user_id = 1", (time.time() + 5,))
+        # The admin's real id: AUTOINCREMENT does not restart at 1 when the
+        # suite runs twice in one process (mutmut does).
+        admin_id = conn.execute("SELECT id FROM users WHERE name = 'prash'").fetchone()[0]
+        conn.execute("UPDATE sessions SET unlocked_until = ? WHERE user_id = ?", (time.time() + 5, admin_id))
         conn.commit()
         self._names(self.admin, locked=1)                           # activity on locked content...
-        left = conn.execute("SELECT unlocked_until FROM sessions WHERE user_id = 1").fetchone()[0] - time.time()
+        left = conn.execute("SELECT unlocked_until FROM sessions WHERE user_id = ?", (admin_id,)).fetchone()[0] - time.time()
         self.assertGreater(left, chitra.UNLOCK_IDLE_SECONDS - 5)    # ...extends the window
         self._names(self.admin)                                      # ordinary browsing does not
-        conn.execute("UPDATE sessions SET unlocked_until = ? WHERE user_id = 1", (time.time() - 1,))
+        conn.execute("UPDATE sessions SET unlocked_until = ? WHERE user_id = ?", (time.time() - 1, admin_id))
         conn.commit()
         conn.close()
         self.assertEqual(self.admin.get("/api/media", query_string={"locked": 1}).status_code, 401)
@@ -347,6 +379,7 @@ class AccountsAndLockTests(unittest.TestCase):
         self.assertIn("two.jpg", self._names(self.admin, undated=1))
 
 
+@pytest.mark.req("REQ-UPLOAD-005", "REQ-UPLOAD-006", "REQ-ALB-001")
 class UploadSourceTests(unittest.TestCase):
     """Backup uploads carry the phone's device name and source folder."""
 
@@ -410,8 +443,12 @@ class UploadSourceTests(unittest.TestCase):
         self.assertIsNone(d["source_folder"])
 
 
+@pytest.mark.req("REQ-ORG-002")
 class MoveTests(unittest.TestCase):
     """Moving items between folder albums moves the files and keeps ids."""
+
+    def setUp(self):
+        self.addCleanup(_restore_fixture_library)
 
     def test_move_keeps_id_and_relations(self):
         path = os.path.join(MEDIA, "CameraX", "movable.jpg")
@@ -463,6 +500,10 @@ class ReusedPathTests(unittest.TestCase):
         for d in ("Reuse", "Elsewhere"):
             shutil.rmtree(os.path.join(MEDIA, d), ignore_errors=True)
         chitra.scan_once()
+        conn = chitra.sqlite3.connect(chitra.DB_PATH)
+        conn.execute("DELETE FROM absent_media")     # these photos are not coming back
+        conn.commit()
+        conn.close()
 
     def row(self, path):
         conn = chitra.sqlite3.connect(chitra.DB_PATH)
@@ -702,6 +743,7 @@ class ReusedPathTests(unittest.TestCase):
         self.assertGreater(colour()[2], 200)
 
 
+@pytest.mark.req("REQ-UPLOAD-005", "REQ-ORG-001")
 class UploadFilingTests(unittest.TestCase):
     """Uploads with a known camera go into "<camera>/<YYYY>/<MM-Mon>/" like
     the rest of the library; unknown ones stay in uploads/."""
@@ -809,6 +851,7 @@ class UploadFilingTests(unittest.TestCase):
         conn.close()
 
 
+@pytest.mark.req("REQ-META-008", "REQ-VIDEO-002", "REQ-VIDEO-003", "REQ-GPU-002")
 class VideoPlaybackTests(unittest.TestCase):
     """/play sends a client to the original only when it can carry it."""
 
@@ -895,6 +938,7 @@ class VideoPlaybackTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("numpy") is not None, "numpy not installed")
+@pytest.mark.req("REQ-PEOPLE-002", "REQ-PEOPLE-003")
 class ClusterMergeTests(unittest.TestCase):
     def _setup(self):
         import numpy as np
@@ -962,11 +1006,16 @@ class ClusterMergeTests(unittest.TestCase):
         self.assertNotIn("merged_into", client.post("/api/clusters/13/name", json={"name": "Bala"}).get_json())
 
 
+@pytest.mark.req("REQ-PEOPLE-001")
 class PeopleOrderTests(unittest.TestCase):
     def test_named_groups_first_alphabetically_then_unnamed_by_size(self):
         conn = chitra.sqlite3.connect(chitra.DB_PATH)
         conn.execute("CREATE TABLE IF NOT EXISTS clusters "
                      "(id INTEGER PRIMARY KEY, name TEXT, count INTEGER, rep_face_id INTEGER)")
+        # face_indexer creates both tables together and /api/clusters joins
+        # faces: without it this test only passed after ClusterMergeTests.
+        conn.execute("CREATE TABLE IF NOT EXISTS faces (id INTEGER PRIMARY KEY,"
+                     " media_id TEXT, bbox TEXT, score REAL, embedding BLOB, cluster_id INTEGER)")
         conn.executemany("INSERT OR REPLACE INTO clusters (id, name, count) VALUES (?,?,?)", [
             (1, None, 50), (2, "Zara", 3), (3, "", 40), (4, "anita", 9), (5, "Bala", 20), (6, None, 60),
         ])
@@ -977,6 +1026,7 @@ class PeopleOrderTests(unittest.TestCase):
         self.assertEqual(ids, [4, 5, 2, 6, 1, 3])
 
 
+@pytest.mark.req("REQ-HASH-001", "REQ-HASH-002", "REQ-HASH-003")
 class ContentHashTests(unittest.TestCase):
     """De-duplication by content, not by file name."""
 
@@ -1067,6 +1117,7 @@ class ContentHashTests(unittest.TestCase):
         self.assertEqual(h, chitra.quick_hash_file(chitra.Path(path)))
 
 
+@pytest.mark.req("REQ-THUMB-001", "REQ-THUMB-004", "REQ-THUMB-006")
 class RenditionTests(unittest.TestCase):
     """?w= thumbnail sizes, the tiny placeholder tier, and the viewer preview."""
 
@@ -1133,6 +1184,7 @@ class RenditionTests(unittest.TestCase):
         self.assertFalse(chitra.thumb_path_for(mid, 32).exists())
 
 
+@pytest.mark.req("REQ-META-009", "REQ-META-010")
 class InfoPanelTests(unittest.TestCase):
     def test_detail_carries_exposure_settings_from_exif(self):
         path = os.path.join(MEDIA, "CameraX", "exposed.jpg")
@@ -1167,9 +1219,13 @@ class InfoPanelTests(unittest.TestCase):
         self.assertEqual(client.get(f"/api/media/{id_of('one.jpg')}").get_json()["exposure"], {})
 
 
+@pytest.mark.req("REQ-EDIT-003", "REQ-FEED-007", "REQ-THUMB-007")
 class EditVersionTests(unittest.TestCase):
     """Thumb URLs are ?v=<edit_version> and immutable, so every mutation must
     bump the version and every list that feeds a grid must carry it."""
+
+    def setUp(self):
+        self.addCleanup(_restore_fixture_library)
 
     def test_rotate_bumps_edit_version_and_returns_it(self):
         path = os.path.join(MEDIA, "CameraX", "rot.jpg")
@@ -1181,14 +1237,17 @@ class EditVersionTests(unittest.TestCase):
         self.addCleanup(cleanup)
         chitra.scan_once()
         mid = id_of("rot.jpg")
+        # A path used before (this test run twice in one process, as mutmut
+        # does) continues its retired version, so count from where it is.
+        before = client.get(f"/api/media/{mid}").get_json()["edit_version"]
 
         r = client.post(f"/api/media/{mid}/rotate?degrees=90")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.get_json()["edit_version"], 1)
+        self.assertEqual(r.get_json()["edit_version"], before + 1)
         self.assertEqual((r.get_json()["width"], r.get_json()["height"]), (40, 80))
-        self.assertEqual(client.get(f"/api/media/{mid}").get_json()["edit_version"], 1)
+        self.assertEqual(client.get(f"/api/media/{mid}").get_json()["edit_version"], before + 1)
         r2 = client.post(f"/api/media/{mid}/rotate?degrees=90")
-        self.assertEqual(r2.get_json()["edit_version"], 2)
+        self.assertEqual(r2.get_json()["edit_version"], before + 2)
 
     def test_collection_feeds_carry_edit_version(self):
         mid = id_of("one.jpg")
@@ -1225,6 +1284,7 @@ class EditVersionTests(unittest.TestCase):
             self.assertTrue(all("edit_version" in i for i in items), url)
 
 
+@pytest.mark.req("REQ-PERF-002", "REQ-FEED-005")
 class QueryPlanTests(unittest.TestCase):
     """The latency work only holds if SQLite actually uses the indexes."""
 
@@ -1254,6 +1314,7 @@ class QueryPlanTests(unittest.TestCase):
         self.assertNotIn("up.jpg", names_all)   # plain search still skips uploads
 
 
+@pytest.mark.req("REQ-FEED-003", "REQ-FEED-004", "REQ-FEED-005")
 class FeedFilterTests(unittest.TestCase):
     def test_plain_feed_excludes_uploads(self):
         total, names = totals()
@@ -1295,6 +1356,7 @@ class FeedFilterTests(unittest.TestCase):
         client.post(f"/api/media/{id_of('up.jpg')}/favorite")  # untoggle
 
 
+@pytest.mark.req("REQ-TRASH-001", "REQ-TRASH-002")
 class BatchTests(unittest.TestCase):
     def test_batch_rowcounts_and_delete_safety(self):
         mid = id_of("one.jpg")
@@ -1320,9 +1382,11 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(client.get(f"/api/media/{mid}").status_code, 404)
 
 
+@pytest.mark.req("REQ-RO-001", "REQ-TRASH-003")
 class ReadOnlyTests(unittest.TestCase):
     def setUp(self):
         chitra.READ_ONLY = True
+        self.addCleanup(_restore_fixture_library)
 
     def tearDown(self):
         chitra.READ_ONLY = False
@@ -1412,6 +1476,7 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertNotIn("roundtrip.jpg", plain)
 
 
+@pytest.mark.req("REQ-CAM-001")
 class CamerasTests(unittest.TestCase):
     def test_trashed_items_leave_camera_counts_and_empty_cameras_vanish(self):
         # up.jpg is TestFold's only item: trashing it must remove the camera
@@ -1428,6 +1493,7 @@ class CamerasTests(unittest.TestCase):
         self.assertEqual(cams().get("TestFold"), 1)
 
 
+@pytest.mark.req("REQ-PASS-001")
 class PassportTests(unittest.TestCase):
     def test_crop_box_puts_head_in_passport_range(self):
         # 4000x3000 photo, face box 300px tall centered-ish
@@ -1483,6 +1549,7 @@ class PassportTests(unittest.TestCase):
         self.assertEqual(r.status_code, 404)
 
 
+@pytest.mark.req("REQ-MEM-004")
 class MemoriesTests(unittest.TestCase):
     def test_memories_survives_missing_clip_column(self):
         # Regression: fresh DBs (no clip_indexer) 500'd -> app "failed to connect".
@@ -1490,6 +1557,7 @@ class MemoriesTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
 
 
+@pytest.mark.req("REQ-META-009", "REQ-VIDEO-005")
 class DetailTests(unittest.TestCase):
     def test_detail_has_no_place_without_gps(self):
         r = client.get(f"/api/media/{id_of('one.jpg')}")
@@ -1556,7 +1624,11 @@ def _row(name, col):
     return v[0] if v else None
 
 
+@pytest.mark.req("REQ-UPLOAD-001", "REQ-UPLOAD-004", "REQ-UPLOAD-006", "REQ-HASH-003", "REQ-SCAN-007")
 class UploadTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(_restore_fixture_library)
+
     def test_multi_file_upload_saves_every_part(self):
         # The phone sends file_0, file_1, ...; the web client repeats 'file'.
         d = _upload({
@@ -1643,6 +1715,7 @@ def _remove_album(album):
     chitra.scan_once()
 
 
+@pytest.mark.req("REQ-FEED-006", "REQ-PERF-002")
 class SortIndexTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1704,6 +1777,7 @@ class SortIndexTests(unittest.TestCase):
 # HTTP caching and timing headers
 # ---------------------------------------------------------------------------
 
+@pytest.mark.req("REQ-THUMB-004", "REQ-THUMB-005", "REQ-HTTP-001")
 class CacheHeaderTests(unittest.TestCase):
     def test_thumb_cache_headers(self):
         mid = id_of("one.jpg")
@@ -1745,6 +1819,7 @@ class CacheHeaderTests(unittest.TestCase):
         self.assertRegex(r.headers.get("Server-Timing", ""), r"app;dur=\d")
 
 
+@pytest.mark.req("REQ-ALB-001", "REQ-PERF-002")
 class AlbumCoverTests(unittest.TestCase):
     def test_album_count_and_cover_is_newest_non_trashed(self):
         _add_album("CoverAlbum", ["alb_a.jpg", "alb_b.jpg", "alb_c.jpg"])
@@ -1771,6 +1846,7 @@ class AlbumCoverTests(unittest.TestCase):
         self.assertNotIn("TEMP B-TREE", detail, detail)
 
 
+@pytest.mark.req("REQ-META-001", "REQ-META-002", "REQ-META-003", "REQ-META-004")
 class ExifDateParsingTests(unittest.TestCase):
     def test_camera_and_editor_date_forms(self):
         import calendar as _cal
@@ -1847,7 +1923,7 @@ class SecurityAndDataIntegrityTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["private_to"], 42)
         self.assertEqual(row["archived"], 1)
-        self.assertEqual(row["edit_version"], 7)
+        self.assertEqual(row["edit_version"], 8)   # never lost, and one on: the file changed
 
     def test_suffix_byte_range(self):
         with chitra.app.test_request_context(headers={"Range": "bytes=-10"}):

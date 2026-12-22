@@ -29,6 +29,8 @@ object Uploader {
         val duplicate: Boolean = false,
         val serverId: String? = null,
         val error: String? = null,
+        /** The server will never take this file (unsupported type, too large). */
+        val permanent: Boolean = false,
     )
 
     @Serializable
@@ -112,7 +114,7 @@ object Uploader {
             // lets the server reject oversize early and proxies buffer less.
             override fun contentLength(): Long = if (size > 0) size else -1
             override fun writeTo(sink: BufferedSink) {
-                val input = resolver.openInputStream(uri) ?: error("cannot open $uri")
+                val input = resolver.openInputStream(Originals.uri(context, uri)) ?: error("cannot open $uri")
                 input.use { sink.writeAll(it.source()) }
             }
         }
@@ -125,11 +127,11 @@ object Uploader {
         val req = Request.Builder().url(base(serverUrl) + "api/upload").post(multipart).build()
         return try {
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return FileResult(name, ok = false, error = "HTTP ${resp.code}")
+                if (!resp.isSuccessful) return FileResult(name, ok = false, error = "HTTP ${resp.code}", permanent = resp.code == 413)
                 val parsed = json.decodeFromString(UploadResponse.serializer(), resp.body!!.string())
                 val item = parsed.items.firstOrNull()
                     ?: return FileResult(name, ok = false, error = "empty response")
-                if (!item.indexed) FileResult(name, ok = false, error = item.reason ?: "not indexed")
+                if (!item.indexed) FileResult(name, ok = false, error = item.reason ?: "not indexed", permanent = true)
                 else FileResult(item.name, ok = true, duplicate = item.duplicate, serverId = item.id)
             }
         } catch (e: Exception) {
