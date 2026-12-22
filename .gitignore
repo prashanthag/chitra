@@ -30,11 +30,14 @@ build/
 android/local.properties
 android/.idea/
 android/captures/
+android/.kotlin/
 *.iml
 
-# iOS / Xcode (Chitra.xcodeproj is generated from ios/project.yml)
+# iOS / macOS / Xcode (xcodeproj files are generated from project.yml)
 ios/build/
 ios/Chitra.xcodeproj/
+macos/build/
+macos/ChitraMac.xcodeproj/
 DerivedData/
 *.xcuserdatad
 xcuserdata/
