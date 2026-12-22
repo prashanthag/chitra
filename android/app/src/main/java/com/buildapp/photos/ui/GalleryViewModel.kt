@@ -4,9 +4,11 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.buildapp.photos.api.Auth
 import com.buildapp.photos.api.IdsBody
 import com.buildapp.photos.api.MediaItem
 import com.buildapp.photos.api.PhotoApi
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.buildapp.photos.data.DebugHooks
 import com.buildapp.photos.data.SettingsRepository
 import com.buildapp.photos.data.Uploader
@@ -184,7 +186,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.filter == filter) return
         gen++
         endReached = false
-        _state.value = _state.value.copy(filter = filter, items = emptyList(), page = 0, error = null)
+        _state.update { it.copy(filter = filter, items = emptyList(), page = 0, loading = false, error = null) }
         loadNext()
     }
 
@@ -192,7 +194,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.query == q) return
         gen++
         endReached = false
-        _state.value = _state.value.copy(query = q, items = emptyList(), page = 0, error = null)
+        _state.update { it.copy(query = q, items = emptyList(), page = 0, loading = false, error = null) }
         loadNext()
     }
 
@@ -200,7 +202,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.semantic == semantic) return
         gen++
         endReached = false
-        _state.value = _state.value.copy(semantic = semantic, items = emptyList(), page = 0, error = null)
+        _state.update { it.copy(semantic = semantic, items = emptyList(), page = 0, loading = false, error = null) }
         if (_state.value.query.isNotBlank()) loadNext()
     }
 
@@ -385,11 +387,22 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setServerUrl(url: String) {
+        val trimmed = url.trim().trimEnd('/')
+        if (trimmed.toHttpUrlOrNull() == null) {
+            _state.update { it.copy(error = "Invalid server URL (must start with http:// or https://)") }
+            return
+        }
         viewModelScope.launch {
             gen++   // a page still in flight from the old server must not land in the new list
-            settings.setServerUrl(url)
-            api = PhotoApi.create(url)
-            _state.value = GalleryState(serverUrl = url)
+            if (trimmed != _state.value.serverUrl) {
+                // Never leak the previous server's session token to a different host.
+                Auth.token = null
+                settings.setSession(null, null)
+            }
+            settings.setServerUrl(trimmed)
+            api = PhotoApi.create(trimmed)
+            _state.value = GalleryState(serverUrl = trimmed)
+            refreshAuth()
             refresh()
         }
     }

@@ -387,7 +387,7 @@ fun AlbumMediaScreen(
         loading = true
         try {
             val resp = api.media(page = page + 1, perPage = 80, album = album.album, folder = album.folder)
-            items = items + resp.items
+            items = (items + resp.items).distinctBy { it.id }
             page += 1
             if (resp.items.size < resp.perPage) endReached = true
         } catch (_: Exception) {}

@@ -93,9 +93,11 @@ fun SettingsScreen(
     var ledgerCount by remember { mutableStateOf(0) }
     // Every BackupWorker request is auto-tagged with the class name, so one
     // flow covers the periodic, content-trigger and "now" jobs.
-    val infos by WorkManager.getInstance(context)
-        .getWorkInfosByTagFlow(BackupWorker::class.java.name)
-        .collectAsState(initial = emptyList())
+    val workFlow = remember(context) {
+        WorkManager.getInstance(context)
+            .getWorkInfosByTagFlow(BackupWorker::class.java.name)
+    }
+    val infos by workFlow.collectAsState(initial = emptyList())
     val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
 
     LaunchedEffect(serverUrl) {
@@ -129,8 +131,8 @@ fun SettingsScreen(
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        hasPerm = grants.values.any { it } || BackupWorker.hasMediaPermission(context)
+    ) { _ ->
+        hasPerm = BackupWorker.hasMediaPermission(context)
         if (hasPerm) enableBackup()
         else android.widget.Toast.makeText(context, "Photos permission needed for backup", android.widget.Toast.LENGTH_SHORT).show()
     }

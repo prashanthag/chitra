@@ -96,6 +96,8 @@ class BackupWorker(
         val foreground = plan.size >= FOREGROUND_MIN_ITEMS && try {
             setForeground(foregroundInfo(base, base + plan.size))
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }

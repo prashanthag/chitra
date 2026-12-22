@@ -136,7 +136,7 @@ interface PhotoApi {
     suspend fun persons(): List<Person>
 
     @POST("api/rescan")
-    suspend fun rescan(): Map<String, String>
+    suspend fun rescan(): Map<String, kotlinx.serialization.json.JsonElement>
 
     @POST("api/media/{id}/favorite")
     suspend fun toggleFavorite(@Path("id") id: String): FavoriteResp
@@ -165,34 +165,37 @@ interface PhotoApi {
         @retrofit2.http.Body params: Map<String, kotlinx.serialization.json.JsonElement>,
     ): Map<String, kotlinx.serialization.json.JsonElement>
 
+    @POST("api/media/{id}/revert")
+    suspend fun revert(@Path("id") id: String): Map<String, kotlinx.serialization.json.JsonElement>
+
     @GET("api/locations")
     suspend fun locations(): List<LocationItem>
 
     companion object {
-        fun create(baseUrl: String): PhotoApi {
-            val json = Json {
-                ignoreUnknownKeys = true
-                explicitNulls = false
-                coerceInputValues = true
-                // Without this, a property equal to its default is omitted from the
-                // body. NewUserBody(role = "member") sent nothing, and the server
-                // read the absent field as admin.
-                encodeDefaults = true
-            }
-            val logging = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BASIC
-            }
-            val client = OkHttpClient.Builder()
+        private val sharedJson = Json {
+            ignoreUnknownKeys = true
+            explicitNulls = false
+            coerceInputValues = true
+            // Without this, a property equal to its default is omitted from the
+            // body. NewUserBody(role = "member") sent nothing, and the server
+            // read the absent field as admin.
+            encodeDefaults = true
+        }
+
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
                 .addInterceptor(Auth.interceptor)
-                .addInterceptor(logging)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .build()
+        }
+
+        fun create(baseUrl: String): PhotoApi {
             val baseNormalized = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
             return Retrofit.Builder()
                 .baseUrl(baseNormalized)
-                .client(client)
-                .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                .client(sharedClient)
+                .addConverterFactory(sharedJson.asConverterFactory("application/json".toMediaType()))
                 .build()
                 .create(PhotoApi::class.java)
         }

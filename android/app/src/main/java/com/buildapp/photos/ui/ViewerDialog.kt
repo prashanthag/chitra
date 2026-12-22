@@ -35,7 +35,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import com.buildapp.photos.api.PhotoApi
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,7 +80,10 @@ fun ViewerDialog(
     /** Members never delete or rewrite files: edit, rotate and trash are not offered. */
     canDelete: Boolean = true,
 ) {
-    if (items.isEmpty()) { onDismiss(); return }
+    if (items.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
@@ -90,7 +95,7 @@ fun ViewerDialog(
 
         Box(Modifier.fillMaxSize().background(Color(0xEE000000))) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                val m = items[page]
+                val m = items.getOrNull(page) ?: return@HorizontalPager
                 if (m.kind == "video") {
                     // Only the settled page gets a live player, so swiping
                     // never spins up multiple decoders.
@@ -148,12 +153,21 @@ fun ViewerDialog(
                         try {
                             val heic = item.ext.equals(".heic", true) || item.ext.equals(".heif", true)
                             val url = Urls.full(serverUrl, item.id, asJpeg = heic)
-                            val name = if (heic) item.name.replace(Regex("\\.hei[cf]$", RegexOption.IGNORE_CASE), ".jpg") else item.name
+                            val rawName = if (heic) item.name.replace(Regex("\\.hei[cf]$", RegexOption.IGNORE_CASE), ".jpg") else item.name
+                            val safeName = java.io.File(rawName).name.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "${item.id}.bin"
                             val file = withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
-                                val f = java.io.File(dir, name)
-                                java.net.URL(url).openStream().use { input ->
-                                    f.outputStream().use { input.copyTo(it) }
+                                val f = java.io.File(dir, safeName)
+                                require(f.canonicalPath.startsWith(dir.canonicalPath + java.io.File.separator)) {
+                                    "invalid filename"
+                                }
+                                val req = okhttp3.Request.Builder().url(url).build()
+                                PhotoApi.sharedClient.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")
+                                    val body = resp.body ?: throw java.io.IOException("empty body")
+                                    body.byteStream().use { input ->
+                                        f.outputStream().use { input.copyTo(it) }
+                                    }
                                 }
                                 f
                             }

@@ -323,6 +323,7 @@ fun PhotosApp(vm: GalleryViewModel = viewModel()) {
                 item = r.item,
                 serverUrl = state.serverUrl,
                 onBack = { route = Route.Gallery },
+                onChanged = { vm.refresh() },
                 onSaved = { route = Route.Gallery; vm.refresh() },
             )
             return
