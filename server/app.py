@@ -1765,9 +1765,9 @@ def delete_user(uid: int):
     db().execute("UPDATE absent_media SET state = json_set(state, '$.private_to', NULL) "
                  "WHERE json_extract(state, '$.private_to') = ?", (uid,))
     db().execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
-    google_photos.forget_user(uid)
     n = db().execute("DELETE FROM users WHERE id = ?", (uid,)).rowcount
     db().commit()
+    google_photos.forget_user(uid)      # after the commit: it talks to Google
     if not n:
         abort(404)
     return jsonify({"ok": True})

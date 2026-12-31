@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
@@ -37,6 +38,7 @@ import urllib.request
 import uuid
 import zipfile
 import zlib
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -49,11 +51,13 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 LIBRARY_URL = "https://photoslibrary.googleapis.com/v1"
 PICKER_URL = "https://photospicker.googleapis.com/v1"
+SCOPE_WHO = "openid"                # an opaque number: is it the same account as before?
 SCOPE_SEND = "https://www.googleapis.com/auth/photoslibrary.appendonly"
 SCOPE_PICK = "https://www.googleapis.com/auth/photospicker.mediaitems.readonly"
 
 _GOOGLE_HOSTS = (".googleapis.com", ".googleusercontent.com", ".google.com")
 
+GONE = "locked, deleted or no longer in the library"
 BATCH_ITEMS = 50                    # Google's limit for one create call
 BATCH_BYTES = 1 << 30               # and ours, so progress is saved regularly
 RESUMABLE_FROM = 16 << 20           # bigger files go up in resumable chunks
@@ -69,13 +73,17 @@ SENDABLE = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp",
             ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".3gp"}
 
 
+# Asking again does not help, and it is no single file's fault.
+STOP = ("signed_out", "refused", "cancelled")
+
+
 class GoogleError(Exception):
     """A request Google refused, or that never got through."""
 
     def __init__(self, message: str, status: int = 0, code: str = ""):
         super().__init__(message)
         self.status = status
-        self.code = code            # 'signed_out' | 'quota' | 'storage' | 'cancelled' | ''
+        self.code = code            # one of STOP, 'quota', 'storage', or Google's own word
 
 
 class Refused(Exception):
@@ -127,6 +135,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
 # somebody's Google account.
 
 _store_lock = threading.RLock()
+_refreshing: dict = defaultdict(threading.Lock)     # uid -> one refresh at a time
 _access: dict = {}                  # (store path, uid) -> (access token, expires at)
 _flows: dict = {}                   # state -> {uid, verifier, redirect_uri, expires}
 
@@ -143,6 +152,7 @@ def _load_store() -> dict:
     d = d if isinstance(d, dict) else {}
     d.setdefault("client", {})
     d.setdefault("accounts", {})
+    d.setdefault("people", {})      # uid -> whose Google account the history belongs to
     return d
 
 
@@ -178,18 +188,26 @@ def _set_account(uid: int, account: dict | None) -> None:
         _access.pop((str(_store_path()), uid), None)
 
 
+def _clear_history(uid: int) -> None:
+    for t in ("google_exports", "google_albums", "google_imports"):
+        ctx.db().execute(f"DELETE FROM {t} WHERE user_id = ?", (uid,))
+    ctx.db().commit()
+
+
 def forget_user(uid: int) -> None:
     """The account was deleted: stop its transfers and drop its Google sign-in."""
     for job in (_exports.get(uid), _picks.get(uid)):
         if job:
             job.cancel()
     old = _account(uid)
+    _set_account(uid, None)
+    with _store_lock:
+        d = _load_store()
+        if d["people"].pop(str(uid), None):
+            _save_store(d)
+    _clear_history(uid)
     if old:
-        _set_account(uid, None)
         _revoke(old)
-    for t in ("google_exports", "google_albums", "google_imports"):
-        ctx.db().execute(f"DELETE FROM {t} WHERE user_id = ?", (uid,))
-    ctx.db().commit()
 
 
 # ---------- HTTP ----------
@@ -237,7 +255,7 @@ def _open(method: str, url: str, headers: dict | None = None, data=None, timeout
         except (ValueError, AttributeError):
             pass
         raise GoogleError(msg or reason or f"HTTP {e.code}", e.code, reason) from None
-    except (OSError, urllib.error.URLError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
         raise GoogleError(f"cannot reach Google ({getattr(e, 'reason', None) or e})") from None
 
 
@@ -245,7 +263,7 @@ def _read_json(resp) -> dict:
     with resp:
         try:
             raw = resp.read()
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             raise GoogleError(f"cannot reach Google ({e})") from None
     try:
         d = json.loads(raw or b"{}")
@@ -261,7 +279,7 @@ def _form(url: str, fields: dict) -> dict:
 
 def _token(uid: int) -> str:
     key = (str(_store_path()), uid)
-    with _store_lock:
+    with _refreshing[uid]:
         tok = _access.get(key)
         if tok and tok[1] > time.time() + 60:
             return tok[0]
@@ -275,6 +293,8 @@ def _token(uid: int) -> str:
             if e.code == "invalid_grant":
                 _set_account(uid, None)
                 raise GoogleError("Google ended the connection: connect again", code="signed_out") from None
+            if 400 <= e.status < 500 and e.status != 429:
+                raise GoogleError(f"Google refused the client ID or secret ({e})", code="refused") from None
             raise
         if not d.get("access_token"):
             raise GoogleError("Google sent no access token")
@@ -290,22 +310,23 @@ def _call(job: "Job", method: str, url: str, headers: dict | None = None, data=N
     renewed = False
     while True:
         job.check()
-        h = {**(headers or {}), "Authorization": f"Bearer {_token(job.uid)}"}
         try:
+            h = {**(headers or {}), "Authorization": f"Bearer {_token(job.uid)}"}
             return _open(method, url, h, data() if callable(data) else data, timeout)
         except GoogleError as e:
+            if e.code in STOP:
+                raise
             if e.status == 401 and not renewed:
                 renewed = True
-                with _store_lock:
-                    _access.pop((str(_store_path()), job.uid), None)
+                _access.pop((str(_store_path()), job.uid), None)
                 continue
             if e.status == 429:
-                if n429 >= len(RETRY_429):
+                if n429 >= len(RETRY_429) or job.hurry:
                     raise GoogleError("Google's limit for today is reached", 429, "quota") from None
                 job.sleep(RETRY_429[n429])
                 n429 += 1
                 continue
-            if (e.status >= 500 or e.status == 0) and e.code != "signed_out" and n5xx < len(RETRY_5XX):
+            if (e.status >= 500 or e.status == 0) and n5xx < (1 if job.hurry else len(RETRY_5XX)):
                 job.sleep(RETRY_5XX[n5xx])
                 n5xx += 1
                 continue
@@ -327,11 +348,18 @@ class Job:
         self.info = {"state": "running", "error": None, **info}
         self.wake = threading.Event()
         self.stopped = False
+        self.remade: set[int] = set()   # albums made anew at Google by this job
+        self.hurry = False              # somebody waits for the answer: no long retries
+        self.drop_before = 0.0          # on stopping, forget what was queued until then
+        self.after: threading.Thread | None = None      # start when this one has ended
         self.thread: threading.Thread | None = None
 
     def start(self, target) -> "Job":
         def run():
+            if self.after:
+                self.after.join()
             try:
+                self.check()
                 with ctx.app.app_context():
                     target(self)
                 self.info["state"] = "done"
@@ -341,6 +369,9 @@ class Job:
             except Exception as e:
                 print(f"[google] job failed: {type(e).__name__}: {e}")
                 self.info.update(state="error", error=f"Stopped by an unexpected problem ({type(e).__name__})")
+            if self.drop_before:
+                with ctx.app.app_context():
+                    _drop_pending(self.uid, self.drop_before)
         self.thread = threading.Thread(target=run, daemon=True, name="google")
         self.thread.start()
         return self
@@ -359,8 +390,8 @@ class Job:
 
     def sleep(self, seconds: float) -> None:
         self.wake.wait(seconds)
-        self.check()
         self.wake.clear()
+        self.check()                    # after the clear, or it could swallow a cancel
 
 
 _jobs_lock = threading.Lock()
@@ -404,11 +435,12 @@ def queue_export(uid: int, ids: list[str], album_id: int, dry_run: bool) -> dict
             # Already there, only not in this album yet: no bytes to send.
             there = any(k[0] == m["id"] and r["status"] == "done" and r["google_id"]
                         and r["content_hash"] == m["content_hash"] for k, r in sent.items())
+            waiting = any(k[0] == m["id"] and r["status"] == "pending" for k, r in sent.items())
             if there and not album_id:
                 out["already_sent"] += 1
                 continue
             out["queued"] += 1
-            out["bytes"] += 0 if there else (m["size"] or 0)
+            out["bytes"] += 0 if there or waiting else (m["size"] or 0)
             if not dry_run:
                 db.execute("INSERT OR REPLACE INTO google_exports (user_id, media_id, album_id, content_hash, "
                            "status, queued_at) VALUES (?, ?, ?, ?, 'pending', ?)",
@@ -425,7 +457,28 @@ def start_export(uid: int) -> None:
         if job and job.active and not job.stopped:
             job.wake.set()              # waiting for the daily limit: try now
             return
-        _exports[uid] = Job(uid, current=None).start(_run_export)
+        new = _exports[uid] = Job(uid, current=None)
+        new.after = job.thread if job else None     # two would send things twice
+        new.start(_run_export)
+
+
+def cancel_export(uid: int, drop: bool) -> None:
+    """Stop sending; with `drop`, forget what is still waiting. The job does
+    that itself, or an item just created at Google would be forgotten too."""
+    job, now = _exports.get(uid), time.time()
+    if job and job.active:
+        if drop:
+            job.drop_before = now
+        job.cancel()
+        job.thread.join(5)
+    if drop and not (job and job.active):
+        _drop_pending(uid, now)
+
+
+def _drop_pending(uid: int, before: float) -> None:
+    ctx.db().execute("DELETE FROM google_exports WHERE user_id = ? AND status = 'pending' AND queued_at <= ?",
+                     (uid, before))
+    ctx.db().commit()
 
 
 def resume_exports() -> None:
@@ -451,7 +504,6 @@ def _run_export(job: Job) -> None:
             if e.code != "quota":
                 raise
             job.info.update(state="waiting", error=str(e))
-            job.wake.clear()
             job.sleep(QUOTA_WAIT)
             job.info.update(state="running", error=None)
 
@@ -484,23 +536,25 @@ def _export_batch(job: Job) -> bool:
         return False
     album_id = rows[0]["album_id"]
     send, there, total = [], [], 0
+    may_go = _may_go([r["media_id"] for r in rows])
     for r in rows:
         mid = r["media_id"]
-        # Looked at again now: it may have been locked or trashed since.
-        m = db.execute("SELECT id, name, path, kind, size, content_hash FROM media WHERE id = ? "
-                       "AND trashed_at IS NULL AND private_to IS NULL", (mid,)).fetchone()
-        p = ctx._library_file(m["path"]) if m else None
+        m = db.execute("SELECT path, kind, content_hash FROM media WHERE id = ?", (mid,)).fetchone()
+        p = ctx._library_file(m["path"]) if m and mid in may_go else None
         if p is None:
-            _mark(uid, mid, album_id, "skipped", "no longer in the library")
+            _mark(uid, mid, album_id, "skipped", GONE)
             continue
         size = p.stat().st_size
         if size == 0 or size > (MAX_PHOTO if m["kind"] == "photo" else MAX_VIDEO):
             _mark(uid, mid, album_id, "failed", "empty file" if size == 0 else "larger than Google Photos accepts")
             continue
-        old = db.execute("SELECT google_id FROM google_exports WHERE user_id = ? AND media_id = ? AND status = 'done' "
+        old = db.execute("SELECT google_id FROM google_exports WHERE user_id = ? AND media_id = ? "
                          "AND google_id IS NOT NULL AND content_hash IS ? LIMIT 1",
                          (uid, mid, m["content_hash"])).fetchone()
-        if album_id and old:
+        if old and not album_id:
+            _mark(uid, mid, 0, "done", google_id=old["google_id"])
+            continue
+        if old:
             there.append((mid, old["google_id"]))
             continue
         if send and total + size > BATCH_BYTES:
@@ -515,25 +569,62 @@ def _export_batch(job: Job) -> bool:
             _mark(uid, mid, album_id, "skipped", "the album no longer exists")
         return True
     if there:
-        try:
-            _read_json(_call(job, "POST", f"{LIBRARY_URL}/albums/{urllib.parse.quote(galbum, safe='')}:batchAddMediaItems",
-                             {"Content-Type": "application/json"},
-                             json.dumps({"mediaItemIds": [gid for _, gid in there]}).encode()))
-            for mid, gid in there:
-                _mark(uid, mid, album_id, "done", google_id=gid)
-        except GoogleError as e:
-            if e.status not in (400, 404):
-                raise
-            # An item or the album was deleted in Google Photos: forget what
-            # was there, so that the next round sends the files again.
-            for mid, gid in there:
-                db.execute("UPDATE google_exports SET google_id = NULL WHERE user_id = ? AND google_id = ?", (uid, gid))
-            db.execute("DELETE FROM google_albums WHERE user_id = ? AND album_id = ?", (uid, album_id))
-            db.commit()
-            return True
+        _add_to_album(job, album_id, galbum, there)
     if send:
         _send_files(job, album_id, galbum, send)
     return True
+
+
+def _may_go(ids: list[str]) -> set[str]:
+    """Which of these may leave right now: not locked, not in the trash.
+    With a connection of its own: the uploading threads ask too."""
+    conn = sqlite3.connect(ctx.DB_PATH, timeout=30.0)
+    try:
+        marks = ",".join("?" * len(ids))
+        return {r[0] for r in conn.execute(f"SELECT id FROM media WHERE id IN ({marks}) AND trashed_at IS NULL "
+                                           "AND private_to IS NULL", ids)}
+    finally:
+        conn.close()
+
+
+def _forget_album(job: Job, album_id: int) -> None:
+    """The Google album is gone: make a new one, with all that was in it.
+    Once per job, so that a misunderstanding cannot go round in circles."""
+    job.remade.add(album_id)
+    db = ctx.db()
+    db.execute("DELETE FROM google_albums WHERE user_id = ? AND album_id = ?", (job.uid, album_id))
+    db.execute("UPDATE google_exports SET status = 'pending' WHERE user_id = ? AND album_id = ? AND status = 'done'",
+               (job.uid, album_id))
+    db.commit()
+
+
+def _add_to_album(job: Job, album_id: int, galbum: str, there: list) -> None:
+    """Put items Google already has into an album. Google refuses all of
+    them when one was deleted there, so after a refusal each goes alone."""
+    db, uid = ctx.db(), job.uid
+    url = f"{LIBRARY_URL}/albums/{urllib.parse.quote(galbum, safe='')}:batchAddMediaItems"
+
+    def add(part) -> bool:
+        try:
+            _call_json(job, "POST", url, {"mediaItemIds": [gid for _, gid in part]})
+        except GoogleError as e:
+            if e.status not in (400, 404):
+                raise
+            return False
+        for mid, gid in part:
+            _mark(uid, mid, album_id, "done", google_id=gid)
+        return True
+
+    if add(there):
+        return
+    gone = [x for x in there if not add([x])] if len(there) > 1 else there
+    if len(gone) == len(there) > 1 and album_id not in job.remade:
+        _forget_album(job, album_id)    # none fits: it is the album that is gone
+        return
+    # Deleted in Google Photos: the next round sends the files again.
+    db.executemany("UPDATE google_exports SET google_id = NULL WHERE user_id = ? AND google_id = ?",
+                   [(uid, gid) for _, gid in gone])
+    db.commit()
 
 
 def _send_files(job: Job, album_id: int, galbum: str | None, send: list) -> None:
@@ -541,6 +632,8 @@ def _send_files(job: Job, album_id: int, galbum: str | None, send: list) -> None
 
     def upload(item):
         try:
+            if not _may_go([item[0]]):
+                return GoogleError(GONE, code="gone")
             job.info["current"] = item[1].name
             return _upload_bytes(job, item[1])
         except GoogleError as e:
@@ -556,6 +649,8 @@ def _send_files(job: Job, album_id: int, galbum: str | None, send: list) -> None
     for (mid, p, chash), res in zip(send, results):
         if not isinstance(res, GoogleError):
             ready.append((mid, p, chash, res))
+        elif res.code == "gone":
+            _mark(uid, mid, album_id, "skipped", GONE)
         elif 400 <= res.status < 500 and res.status not in (401, 403, 429):
             _mark(uid, mid, album_id, "failed", str(res))
         else:
@@ -568,23 +663,48 @@ def _send_files(job: Job, album_id: int, galbum: str | None, send: list) -> None
 
 def _create_items(job: Job, album_id: int, galbum: str | None, ready: list) -> None:
     uid = job.uid
-    body = {"newMediaItems": [{"simpleMediaItem": {"fileName": ctx._download_name(p)[:255], "uploadToken": tok}}
-                              for _, p, _, tok in ready]}
-    for attempt in (1, 2):
+
+    def body() -> bytes:
+        # Built anew for every attempt: between two of them, minutes apart,
+        # a photo can be locked. Uploaded bytes that no item is made of are
+        # visible to nobody and expire.
+        ok = _may_go([r[0] for r in ready])
+        for r in [r for r in ready if r[0] not in ok]:
+            ready.remove(r)
+            gone.append(r[0])
+        if not ready:
+            raise GoogleError(GONE, 400, "gone")
+        d = {"newMediaItems": [{"simpleMediaItem": {"fileName": ctx._download_name(p)[:255], "uploadToken": tok}}
+                               for _, p, _, tok in ready]}
         if galbum:
-            body["albumId"] = galbum
+            d["albumId"] = galbum
+        return json.dumps(d).encode()
+
+    gone: list[str] = []
+    d: dict = {}
+    while True:
         try:
-            d = _call_json(job, "POST", f"{LIBRARY_URL}/mediaItems:batchCreate", body)
-            break
+            d = _read_json(_call(job, "POST", f"{LIBRARY_URL}/mediaItems:batchCreate",
+                                 {"Content-Type": "application/json"}, body))
         except GoogleError as e:
-            if not galbum or attempt == 2 or e.status not in (400, 404):
+            if e.code == "gone":
+                pass
+            elif e.status not in (400, 404):
                 raise
-            # Most likely the album was deleted in Google Photos: make it anew.
-            ctx.db().execute("DELETE FROM google_albums WHERE user_id = ? AND album_id = ?", (uid, album_id))
-            ctx.db().commit()
-            galbum = _google_album(job, album_id)
-            if galbum is None:
-                raise
+            elif galbum and album_id not in job.remade:
+                _forget_album(job, album_id)
+                galbum = _google_album(job, album_id)
+                if galbum:
+                    continue
+                gone += [r[0] for r in ready]
+                ready = []
+            else:
+                for mid, *_ in ready:
+                    _mark(uid, mid, album_id, "failed", str(e))
+                ready = []
+        break
+    for mid in gone:
+        _mark(uid, mid, album_id, "skipped", GONE)
     by_token = {r.get("uploadToken"): r for r in d.get("newMediaItemResults") or [] if isinstance(r, dict)}
     full = None
     for mid, _p, chash, tok in ready:
@@ -630,6 +750,15 @@ def _upload_bytes(job: Job, p: Path) -> str:
                                       "X-Goog-Upload-Content-Type": mime,
                                       "X-Goog-Upload-Protocol": "raw"}, p.read_bytes(), timeout=300) as r:
             return _upload_token(r)
+    for _ in range(3):
+        tok = _upload_resumable(job, p, size, mime, url)
+        if tok:
+            return tok
+    raise GoogleError("Google closed the upload", 503)
+
+
+def _upload_resumable(job: Job, p: Path, size: int, mime: str, url: str) -> str | None:
+    """None when the upload is over but its token got lost: begin again."""
     with _call(job, "POST", url, {"Content-Length": "0", "X-Goog-Upload-Command": "start",
                                   "X-Goog-Upload-Content-Type": mime, "X-Goog-Upload-Protocol": "resumable",
                                   "X-Goog-Upload-Raw-Size": str(size)}, b"") as r:
@@ -641,9 +770,9 @@ def _upload_bytes(job: Job, p: Path) -> str:
         while True:
             job.check()
             f.seek(offset)
-            data = f.read(step)
-            last = offset + len(data) >= size
-            if not data:
+            data = f.read(min(step, size - offset))
+            last = offset + len(data) >= size       # also with nothing left but the finish
+            if not data and not last:
                 raise GoogleError("the file changed while it was being sent", 400)
             try:
                 with _open("POST", session, {"Authorization": f"Bearer {_token(job.uid)}",
@@ -655,21 +784,23 @@ def _upload_bytes(job: Job, p: Path) -> str:
                 offset += len(data)
                 tries = 0
             except GoogleError as e:
-                if e.code == "signed_out" or tries >= len(RETRY_5XX):
+                if e.code in STOP or tries >= len(RETRY_5XX):
                     raise
+                if e.status == 401:
+                    _access.pop((str(_store_path()), job.uid), None)
                 job.sleep(RETRY_429[0] if e.status == 429 else RETRY_5XX[tries])
                 tries += 1
                 # Ask how much arrived and go on from there.
                 with _call(job, "POST", session, {"Content-Length": "0", "X-Goog-Upload-Command": "query"}, b"") as r:
                     if (r.headers.get("X-Goog-Upload-Status") or "active") != "active":
-                        raise GoogleError("Google closed the upload", 503) from None
+                        return None
                     offset = int(r.headers.get("X-Goog-Upload-Size-Received") or 0)
 
 
 def _upload_token(resp) -> str:
     try:
         tok = resp.read(65536).decode("utf-8", "replace").strip()
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise GoogleError(f"cannot reach Google ({e})") from None
     if not tok:
         raise GoogleError("Google sent no upload token", 503)
@@ -697,8 +828,7 @@ def _same_shot(name: str, taken: float | None, width, height):
         return None
     for r in ctx.db().execute("SELECT id, trashed_at, width, height FROM media WHERE name = ? "
                               "AND taken_at BETWEEN ? AND ?", (name, taken - 1.5, taken + 1.5)):
-        if not (width and height and r["width"] and r["height"]) \
-                or r["width"] * r["height"] >= width * height:
+        if width and height and r["width"] and r["height"] and r["width"] * r["height"] >= width * height:
             return r
     return None
 
@@ -748,7 +878,9 @@ def store_file(tmp: Path, name: str, *, taken: float | None = None, lat=None, ln
                        (chash,)).fetchone()
         if r:
             return "in_trash", r["id"]
-        r = _same_shot(original_name or name, exif_taken, width, height)
+        # Only for what the picker gives: a Takeout file is the original, and
+        # may replace just such a copy.
+        r = _same_shot(original_name, exif_taken, width, height) if original_name else None
         if r:
             return ("in_trash" if r["trashed_at"] else "duplicate"), r["id"]
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -775,15 +907,18 @@ def _seconds(v, default: float) -> float:
 
 def start_pick(uid: int) -> str:
     """Open a picker session; returns the address where the user picks."""
+    job = Job(uid, state="picking", total=0, done=0, added=0, duplicate=0, in_trash=0,
+              failed=0, errors=[], current=None)
+    job.hurry = True
+    s = _call_json(job, "POST", f"{PICKER_URL}/sessions", {})
+    job.hurry = False
+    if not s.get("id") or not str(s.get("pickerUri", "")).startswith("https://"):
+        raise GoogleError("Google did not open its photo picker")
     with _jobs_lock:
         old = _picks.get(uid)
         if old and old.active:
             old.cancel()
-        job = Job(uid, state="picking", total=0, done=0, added=0, duplicate=0, in_trash=0,
-                  failed=0, errors=[], current=None)
-        s = _call_json(job, "POST", f"{PICKER_URL}/sessions", {})
-        if not s.get("id") or not str(s.get("pickerUri", "")).startswith("https://"):
-            raise GoogleError("Google did not open its photo picker")
+            job.after = old.thread
         _picks[uid] = job
         job.start(lambda j: _run_pick(j, s))
     return s["pickerUri"].rstrip("/") + "/autoclose"
@@ -801,34 +936,48 @@ def _run_pick(job: Job, session: dict) -> None:
             session = _call_json(job, "GET", f"{PICKER_URL}/sessions/{sid}")
             poll = session.get("pollingConfig") or poll
         job.info["state"] = "running"
-        seen, page = [], ""
+        # Counted first, then fetched page by page: the download addresses
+        # are good for an hour only, and 2,000 videos take longer.
+        pages, page = [""], ""
         while True:
-            q = urllib.parse.urlencode({"sessionId": session.get("id") or sid, "pageSize": 100,
-                                        **({"pageToken": page} if page else {})})
-            d = _call_json(job, "GET", f"{PICKER_URL}/mediaItems?{q}")
-            seen += [i for i in d.get("mediaItems") or [] if isinstance(i, dict)]
-            job.info["total"] = len(seen)
-            page = d.get("nextPageToken")
+            items, page = _picked_page(job, sid, page)
+            job.info["total"] += len(items)
             if not page:
                 break
-        for item in seen:
-            job.check()
-            try:
-                outcome = _import_picked(job, item)
-                job.info[outcome] += 1
-            except GoogleError as e:
-                if e.status in (0, 401, 429) or e.status >= 500:
-                    raise                   # not this item's fault
-                _note_failure(job, (item.get("mediaFile") or {}).get("filename"), str(e))
-            except OSError as e:
-                _note_failure(job, (item.get("mediaFile") or {}).get("filename"), str(e))
-            job.info["done"] += 1
+            pages.append(page)
+        for page in pages:
+            for item in _picked_page(job, sid, page)[0]:
+                job.check()
+                try:
+                    try:
+                        outcome = _import_picked(job, item)
+                    except GoogleError as e:
+                        if e.status != 403:
+                            raise
+                        fresh = [i for i in _picked_page(job, sid, page)[0] if i.get("id") == item.get("id")]
+                        if not fresh:
+                            raise
+                        outcome = _import_picked(job, fresh[0])
+                    job.info[outcome] += 1
+                except Exception as e:
+                    if isinstance(e, GoogleError) and (e.code in STOP or e.status in (0, 401, 429) or e.status >= 500):
+                        raise               # not this item's fault
+                    ctx.db().rollback()
+                    _note_failure(job, (item.get("mediaFile") or {}).get("filename"), str(e) or type(e).__name__)
+                job.info["done"] += 1
     finally:
         try:                            # Google asks for sessions to be closed
             _open("DELETE", f"{PICKER_URL}/sessions/{sid}",
                   {"Authorization": f"Bearer {_token(job.uid)}"}, timeout=15).close()
         except GoogleError:
             pass
+
+
+def _picked_page(job: Job, sid: str, page: str) -> tuple[list, str]:
+    q = urllib.parse.urlencode({"sessionId": urllib.parse.unquote(sid), "pageSize": 100,
+                                **({"pageToken": page} if page else {})})
+    d = _call_json(job, "GET", f"{PICKER_URL}/mediaItems?{q}")
+    return [i for i in d.get("mediaItems") or [] if isinstance(i, dict)], d.get("nextPageToken") or ""
 
 
 def _note_failure(job: Job, name, why: str) -> None:
@@ -873,7 +1022,7 @@ def _import_picked(job: Job, item: dict) -> str:
                 if want and tmp.stat().st_size != int(want):
                     raise OSError("the download broke off")
                 break
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 if attempt == 3:
                     raise GoogleError(f"download failed ({e})", 400) from None
                 job.sleep(RETRY_5XX[attempt])
@@ -937,31 +1086,42 @@ class Sidecars:
     put a photo and its JSON into different archives."""
 
     def __init__(self):
-        self.by_num: dict[int, list[tuple[str, dict]]] = {}
+        self.by_num: dict[int, dict[str, list[dict]]] = {}
 
     def add(self, filename: str, data: dict) -> None:
         raw = filename[:-5]             # without .json
         m = _NUM.search(raw)
         num = int(m.group(1)) if m else 0
-        self.by_num.setdefault(num, []).append((raw[:m.start()] if m else raw, data))
+        same = self.by_num.setdefault(num, {}).setdefault(raw[:m.start()] if m else raw, [])
+        if data not in same:
+            same.append(data)
+
+    @staticmethod
+    def _one(found: list[dict]) -> dict:
+        """Different JSONs under one name (parts of two exports without
+        their own names): whose they are is not known, so no date or place
+        is taken from them, but a lock or a deletion counts."""
+        if len(found) == 1:
+            return found[0]
+        return {"conflict": True, **{k: any(f.get(k) for f in found) for k in ("inLockedFolder", "trashed", "damaged")}}
 
     def _exact(self, name: str, num: int) -> dict | None:
-        best = None
+        names = self.by_num.get(num)
+        if not names:
+            return None
         full = name + _SUFFIX
-        for raw, data in self.by_num.get(num, ()):
-            if raw == name:
-                return data
-            if len(raw) > len(name) and full.startswith(raw):
-                best = best or data
-            elif 40 <= len(raw) < len(name) and name.startswith(raw):
-                # Other long names begin the same: the title tells them apart
-                # (the media file's own name may be cut short as well).
-                title = _plain(str(data.get("title") or ""))
-                if title == _plain(name):
-                    return data
-                if not title or title.startswith(_plain(os.path.splitext(name)[0])):
-                    best = best or data
-        return best
+        for n in (len(name), *range(len(full), len(name), -1)):
+            if full[:n] in names:
+                return self._one(names[full[:n]])
+        # The name itself is cut short. Other long names begin the same: the
+        # title tells them apart (the media file's own name may be cut too).
+        for n in range(len(name) - 1, 39, -1):
+            fits = [d for d in names.get(name[:n], ())
+                    if not d.get("title") or _plain(str(d["title"])).startswith(_plain(os.path.splitext(name)[0]))]
+            exact = [d for d in fits if _plain(str(d.get("title") or "")) == _plain(name)]
+            if fits:
+                return self._one(exact or fits)
+        return None
 
     def find(self, name: str) -> dict | None:
         for n in dict.fromkeys((name, _EDITED.sub("", name))):
@@ -993,7 +1153,9 @@ def _facts(d: dict) -> dict:
             return None
     out = {"title": d.get("title")}
     t = d.get("photoTakenTime")
-    out["taken"] = num(t.get("timestamp")) if isinstance(t, dict) else None
+    taken = num(t.get("timestamp")) if isinstance(t, dict) else None
+    # Between 1826 and 2100; anything else is no date (and breaks localtime).
+    out["taken"] = taken if taken is not None and -4544640000 < taken < 4102444800 else None
     for key in ("geoData", "geoDataExif"):
         geo = d.get(key)
         if isinstance(geo, dict):
@@ -1006,18 +1168,30 @@ def _facts(d: dict) -> dict:
     return out
 
 
+# "takeout-20260101T000000Z-001.zip": the parts of one export share the
+# time. A name without it says nothing, and such archives count as one export.
+_EXPORT = re.compile(r"^takeout-\d{8}T\d{6}Z", re.I)
+_LOCKED_DIR = re.compile(r"^(locked folder|gesperrter ordner|dossier verrouillé|carpeta privada|cartella bloccata|"
+                         r"pasta trancada|vergrendelde map)$", re.I)
+
+
 def _entries(path: Path):
-    """(name, size, open function) of every file in an archive, in order."""
+    """(name, size, open function) of every file in an archive, in order;
+    size -1 for a link, which has no content of its own."""
+    def clean(n: str) -> str:           # a name that is not UTF-8
+        return n.encode("utf-8", "replace").decode()
     if path.name.lower().endswith(".zip"):
         with zipfile.ZipFile(path) as z:
             for i in z.infolist():
                 if not i.is_dir():
-                    yield i.filename, i.file_size, lambda i=i: z.open(i)
+                    yield clean(i.filename), i.file_size, lambda i=i: z.open(i)
     else:
         with tarfile.open(path, "r:gz") as t:
             for m in t:
                 if m.isfile():
-                    yield m.name, m.size, lambda m=m: t.extractfile(m)
+                    yield clean(m.name), m.size, lambda m=m: t.extractfile(m)
+                elif not m.isdir():
+                    yield clean(m.name), -1, None
 
 
 _ARCHIVE_ERRORS = (zipfile.BadZipFile, tarfile.TarError, zlib.error, EOFError, OSError, RuntimeError,
@@ -1041,7 +1215,7 @@ def start_takeout(uid: int) -> None:
         if not any(a["complete"] for a in archives()):
             raise Refused("Add a Takeout archive (.zip or .tgz) first")
         _takeout = Job(uid, total=0, done=0, added=0, duplicate=0, in_trash=0, failed=0, errors=[],
-                       skipped_trashed=0, skipped_locked=0, no_details=0, unsupported={}, albums=0,
+                       skipped_trashed=0, skipped_locked=0, no_details=0, outside=0, unsupported={}, albums=0,
                        current=None).start(_run_takeout)
 
 
@@ -1049,9 +1223,15 @@ def _run_takeout(job: Job) -> None:
     info = job.info
     files = [takeout_dir() / a["name"] for a in archives() if a["complete"]]
     # First every JSON of every part: a photo's details may be in another one.
-    sidecars: dict[str, Sidecars] = {}
+    # Keys begin with the export, so that two people's do not mix.
+    sidecars: dict[str, Sidecars] = defaultdict(Sidecars)
     titles: dict[str, str] = {}
-    good = []
+    incomplete: set[str] = set()        # exports of which a part cannot be read to its end
+
+    def export_of(path: Path) -> str:
+        m = _EXPORT.match(path.name)
+        return m.group(0).lower() if m else ""
+
     for path in files:
         info["current"] = f"Reading {path.name}"
         try:
@@ -1059,83 +1239,91 @@ def _run_takeout(job: Job) -> None:
                 job.check()
                 at = _place(name)
                 if not at:
+                    info["outside"] += ctx.classify(Path(name).suffix) is not None
                     continue
-                key, folder, base = at
+                key, base = f"{export_of(path)}/{at[0]}", at[2]
                 if not base.lower().endswith(".json"):
-                    if ctx.classify(Path(base).suffix):
-                        info["total"] += 1
+                    info["total"] += ctx.classify(Path(base).suffix) is not None
                     continue
-                if size > 1 << 20:
+                if not 0 <= size <= 1 << 20:
                     continue
-                with opener() as f:
-                    try:
+                try:
+                    with opener() as f:
                         d = json.loads(f.read())
-                    except (ValueError, RecursionError):
-                        continue
+                except (ValueError, RecursionError, *_ARCHIVE_ERRORS):
+                    # It might have said "locked": its photo is held back.
+                    sidecars[key].add(base, {"damaged": True})
+                    continue
                 if not isinstance(d, dict):
                     continue
                 if "photoTakenTime" in d or "geoData" in d:
-                    sidecars.setdefault(key, Sidecars()).add(base, _facts(d))
+                    sidecars[key].add(base, _facts(d))
                 elif isinstance(d.get("title"), str) and d["title"].strip() and not _YEAR_DIR.match(d["title"].strip()):
                     titles[key] = d["title"].strip()[:200]
-            good.append(path)
         except _ARCHIVE_ERRORS as e:
-            _note_failure(job, path.name, f"the archive cannot be read ({type(e).__name__}): download it again")
-    if good and not info["total"]:
+            incomplete.add(export_of(path))
+            _note_failure(job, path.name, f"the archive is damaged ({type(e).__name__}): download it again")
+    if not info["total"] and not info["failed"]:
         raise GoogleError("There are no Google Photos pictures in these archives")
     albums: dict[str, int] = {}
-    for path in good:
+    for path in files:
         try:
             for name, size, opener in _entries(path):
                 job.check()
                 at = _place(name)
                 if not at or at[2].lower().endswith(".json"):
                     continue
-                key, _folder, base = at
+                key, base = f"{export_of(path)}/{at[0]}", at[2]
                 ext = Path(base).suffix.lower()
                 if not ctx.classify(ext):
                     info["unsupported"][ext or "none"] = info["unsupported"].get(ext or "none", 0) + 1
                     continue
                 info["current"] = base
-                _import_entry(job, key, base, size, opener, sidecars.get(key), titles.get(key), albums)
+                try:
+                    if size < 0:
+                        raise ValueError("a link, not a picture")
+                    _import_entry(job, base, size, opener, sidecars[key].find(base), titles.get(key), albums,
+                                  export_of(path) in incomplete, bool(_LOCKED_DIR.match(at[1])))
+                except GoogleError:
+                    raise
+                except Exception as e:      # this one only; the rest goes on
+                    ctx.db().rollback()
+                    _note_failure(job, base, str(e) or type(e).__name__)
                 info["done"] += 1
-        except _ARCHIVE_ERRORS as e:
-            _note_failure(job, path.name, f"the archive is damaged ({type(e).__name__}): download it again")
+        except _ARCHIVE_ERRORS:
+            pass                            # said above, when it was read first
     info["current"] = None
 
 
-def _import_entry(job: Job, key: str, base: str, size: int, opener, side: Sidecars | None,
-                  title: str | None, albums: dict[str, int]) -> None:
+def _import_entry(job: Job, base: str, size: int, opener, facts: dict | None, title: str | None,
+                  albums: dict[str, int], incomplete: bool, locked: bool) -> None:
     info, db = job.info, ctx.db()
-    facts = side.find(base) if side else None
-    if facts is None:
-        info["no_details"] += 1
-        facts = {}
-    # Never brought in where everybody can see it, nor back from the bin.
-    if facts.get("inLockedFolder"):
+    if locked or (facts or {}).get("inLockedFolder"):
+        # Never brought in where everybody can see it.
         info["skipped_locked"] += 1
         return
-    if facts.get("trashed"):
+    if (facts or {}).get("trashed"):
         info["skipped_trashed"] += 1
         return
+    if (facts or {}).get("damaged") or (facts is None and incomplete):
+        raise ValueError("its details could not be read, so it may be a locked photo: download the archive again")
+    if facts is None or facts.get("conflict"):
+        info["no_details"] += 1
+        facts = {}
     _need_room(size)
     tmp = _staging() / f"{uuid.uuid4().hex}{Path(base).suffix.lower()}"
     try:
-        try:
-            with opener() as src, tmp.open("wb") as out:
-                left = size
-                while buf := src.read(1 << 20):
-                    job.check()
-                    left -= len(buf)
-                    if left < 0:
-                        raise OSError("larger than the archive says")
-                    out.write(buf)
-                if left:
-                    raise OSError("cut short")
-            outcome, mid = store_file(tmp, base, taken=facts.get("taken"), lat=facts.get("lat"), lng=facts.get("lng"))
-        except _ARCHIVE_ERRORS as e:
-            _note_failure(job, base, str(e) or type(e).__name__)
-            return
+        with opener() as src, tmp.open("wb") as out:
+            left = size
+            while buf := src.read(1 << 20):
+                job.check()
+                left -= len(buf)
+                if left < 0:
+                    raise OSError("larger than the archive says")
+                out.write(buf)
+            if left:
+                raise OSError("cut short")
+        outcome, mid = store_file(tmp, base, taken=facts.get("taken"), lat=facts.get("lat"), lng=facts.get("lng"))
     finally:
         tmp.unlink(missing_ok=True)
     info[outcome] += 1
@@ -1147,11 +1335,13 @@ def _import_entry(job: Job, key: str, base: str, size: int, opener, side: Sideca
     public = "SELECT ?, ? FROM media WHERE id = ? AND private_to IS NULL"
     if facts.get("favorited"):
         db.execute(f"INSERT OR IGNORE INTO favorites (media_id, created_at) {public}", (mid, now, mid))
-    if title:
+    if title and not db.execute("SELECT 1 FROM album_media am JOIN albums a ON a.id = am.album_id "
+                                "WHERE a.name = ? AND am.media_id = ?", (title, mid)).fetchone():
         aid = albums.get(title)
         if aid is None:
-            r = db.execute("SELECT id FROM albums WHERE name = ? AND private_to IS NULL ORDER BY id LIMIT 1",
-                           (title,)).fetchone()
+            # Never into an album with a public link: that would publish it.
+            r = db.execute("SELECT id FROM albums WHERE name = ? AND private_to IS NULL AND share_token IS NULL "
+                           "ORDER BY id LIMIT 1", (title,)).fetchone()
             aid = r["id"] if r else db.execute(
                 "INSERT INTO albums (name, created_at, updated_at) VALUES (?, ?, ?)", (title, now, now)).lastrowid
             albums[title] = aid
@@ -1242,8 +1432,18 @@ def begin_connect(uid: int, origin: str) -> str:
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     return AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": client[0], "redirect_uri": redirect_uri, "response_type": "code",
-        "scope": f"{SCOPE_SEND} {SCOPE_PICK}", "access_type": "offline", "prompt": "consent",
+        "scope": f"{SCOPE_WHO} {SCOPE_SEND} {SCOPE_PICK}", "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+
+
+def _who(id_token) -> str | None:
+    """Google's number for the account, from a token Google itself just sent
+    over TLS (which is why its signature needs no check)."""
+    try:
+        part = str(id_token).split(".")[1]
+        return str(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["sub"]) or None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def finish_connect(uid: int, args) -> str:
@@ -1272,6 +1472,15 @@ def finish_connect(uid: int, args) -> str:
     if not {SCOPE_SEND, SCOPE_PICK} & set(scopes):
         _revoke(d)
         return "denied"
+    who = _who(d.get("id_token"))
+    with _store_lock:
+        store = _load_store()
+        same = who and store["people"].get(str(uid)) == who
+        store["people"][str(uid)] = who
+        _save_store(store)
+    if not same:                        # what was sent to another account is not in this one
+        cancel_export(uid, drop=True)
+        _clear_history(uid)
     _set_account(uid, {"refresh_token": d["refresh_token"], "scopes": scopes, "connected_at": time.time()})
     return "connected"
 
@@ -1357,6 +1566,8 @@ def install(app_module) -> None:
             raise Refused("That does not look like a Google client ID and secret")
         with _store_lock:
             d = _load_store()
+            if d["client"].get("id") != cid:
+                d["accounts"] = {}      # they were given to the old client
             d["client"] = {"id": cid, "secret": sec}
             _save_store(d)
             _access.clear()
@@ -1376,9 +1587,9 @@ def install(app_module) -> None:
     @route("/disconnect")
     def disconnect():
         uid = _uid()
-        for job in (_exports.get(uid), _picks.get(uid)):
-            if job:
-                job.cancel()
+        cancel_export(uid, drop=False)
+        if _picks.get(uid):
+            _picks[uid].cancel()
         acc = _account(uid)
         if acc:
             _set_account(uid, None)
@@ -1417,13 +1628,8 @@ def install(app_module) -> None:
 
     @route("/export/cancel")
     def export_cancel():
-        job = _exports.get(_uid())
-        if job:
-            job.cancel()
-        n = ctx.db().execute("DELETE FROM google_exports WHERE user_id = ? AND status = 'pending'",
-                             (_uid(),)).rowcount
-        ctx.db().commit()
-        return {"ok": True, "cancelled": n}
+        cancel_export(_uid(), drop=True)
+        return {"ok": True}
 
     @route("/pick")
     def pick():

@@ -1904,7 +1904,7 @@ async function gpost(p, body){
 function alertGoogle(msg){ toast(msg); const t=$('#toast'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('on'), 6000); }
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n===1?'':'s'}`;
 function fmtBytes(b){ const u=['B','KB','MB','GB','TB']; let i=0; while(b>=1000 && i<4){ b/=1000; i++; } return `${b<10&&i? b.toFixed(1) : Math.round(b)} ${u[i]}`; }
-async function openGoogle(){ GP.html = {}; $('#googlepop').classList.add('on'); await refreshGoogle(); }
+async function openGoogle(){ GP.html = {}; GP.setup = false; $('#googlepop').classList.add('on'); await refreshGoogle(); }
 function closeGoogle(){ $('#googlepop').classList.remove('on'); clearTimeout(GP.t); }
 // Redraws a part only when it changed, so typing and focus survive polling.
 function gset(id, html){ if(GP.html[id]!==html){ GP.html[id]=html; $('#'+id).innerHTML=html; } }
@@ -1917,7 +1917,9 @@ async function refreshGoogle(){
 function renderGoogle(){
   const s = GP.s, onHttps = location.protocol==='https:' || ['localhost','127.0.0.1'].includes(location.hostname);
   let c;
-  if(s.connected) c = `<p>✓ Connected to your Google account. <button class="btn" onclick="disconnectGoogle()">Disconnect</button></p>`;
+  const change = s.admin? ' <button class="btn" onclick="GP.setup=true;renderGoogle()">Change client ID</button>' : '';
+  if(GP.setup && s.admin) s.configured = false;
+  if(s.connected && s.configured) c = `<p>✓ Connected to your Google account. <button class="btn" onclick="disconnectGoogle()">Disconnect</button>${change}</p>`;
   else if(!s.configured) c = s.admin? `<p><b>One-time setup.</b> Google needs your own free “client ID” before Chitra may talk to it:</p>
     <ol><li>In the <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud console</a>, create a project.</li>
     <li>Enable the <a href="https://console.cloud.google.com/apis/library/photoslibrary.googleapis.com" target="_blank" rel="noopener">Photos Library API</a> and the <a href="https://console.cloud.google.com/apis/library/photospicker.googleapis.com" target="_blank" rel="noopener">Photos Picker API</a>.</li>
@@ -1925,7 +1927,7 @@ function renderGoogle(){
     <li>Create a <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">client</a> of type “Web application” with this redirect address:<br><code>${esc((onHttps? location.origin : 'https://your-chitra-address') + '/api/google/callback')}</code></li></ol>
     <input id="gId" type="text" placeholder="Client ID" aria-label="Client ID" autocomplete="off" /><input id="gSecret" type="password" placeholder="Client secret" aria-label="Client secret" autocomplete="off" />
     <button class="btn accent" onclick="saveGoogleClient()">Save</button>` : '<p>An admin has to set up Google Photos first.</p>';
-  else c = onHttps? `<p>Sign in to the Google account you want to use. Chitra can add photos to it and receive the ones you pick; it cannot see the rest.</p><button class="btn accent" onclick="connectGoogle()">Connect Google Photos</button>`
+  else c = onHttps? `<p>Sign in to the Google account you want to use. Chitra can add photos to it and receive the ones you pick; it cannot see the rest.</p><button class="btn accent" onclick="connectGoogle()">Connect Google Photos</button>${change}`
     : `<p>To connect, open Chitra by its <b>https</b> address: Google does not accept ${esc(location.origin)}.</p>`;
   gset('gConnect', c);
 
@@ -1973,12 +1975,14 @@ function jobResult(j){
   const un = Object.entries(j.unsupported||{});
   if(j.state==='done' && !n.length) bits.push('<p>Nothing new.</p>');
   if(n.length) bits.push(`<p>${n.map(x=>`${x[0].toLocaleString()} ${x[1]}`).join(', ')}.</p>`);
+  if(j.no_details) bits.push('<p class="dim">Photos without a details file have only the date and place stored in the photo itself. If you left out a part of the export, add it and import again.</p>');
+  if(j.outside) bits.push(`<p class="dim">${plural(j.outside,'picture')} outside the Google Photos folder of the export left out.</p>`);
   if(un.length) bits.push(`<p class="bad">Not imported, because Chitra does not support the format: ${un.map(([e,c])=>`${c} ${esc(e)}`).join(', ')}.</p>`);
   if((j.errors||[]).length) bits.push(`<details><summary>What failed</summary>${j.errors.map(e=>`<div class="dim">${esc(e)}</div>`).join('')}</details>`);
   return bits.join('');
 }
 async function saveGoogleClient(){
-  if(await gpost('client', {client_id:$('#gId').value, client_secret:$('#gSecret').value})) refreshGoogle();
+  if(await gpost('client', {client_id:$('#gId').value, client_secret:$('#gSecret').value})){ GP.setup = false; refreshGoogle(); }
 }
 async function connectGoogle(){ const d = await gpost('connect', {origin:location.origin}); if(d) location.href = d.url; }
 async function disconnectGoogle(){

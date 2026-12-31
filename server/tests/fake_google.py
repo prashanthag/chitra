@@ -3,6 +3,7 @@ the Library API (uploads, items, albums) and the Picker API. Real HTTP on a
 local port, so headers, bodies and retries are exercised for real."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import threading
@@ -28,6 +29,13 @@ class FakeGoogle:
         self.picked: list[dict] | None = None   # None: the user is still picking
         self.media: dict[str, tuple[bytes, str]] = {}
         self.deleted_sessions: list[str] = []
+        self.sub = "person-1"
+        self.token_status: list[tuple[int, str]] = []   # answers to give at /token first
+        self.hooks: dict[str, object] = {}      # path part -> called before answering
+        self.redirect: str | None = None        # where /media/ sends the caller
+        self.short: set[str] = set()            # /media/ keys that end before their length
+        self.cut: set[str] = set()              # /media/ keys that break off
+        self.lose_final: str | None = None      # 'final' | 'active': last piece's answer is lost
         self.n = 0
         outer = self
 
@@ -50,6 +58,9 @@ class FakeGoogle:
             def _any(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n)
+                for part, hook in list(outer.hooks.items()):
+                    if part in self.path:
+                        hook()
                 with outer.lock:
                     outer.requests.append((self.command, self.path))
                     for f in outer.fail:
@@ -84,10 +95,13 @@ class FakeGoogle:
         if path == "/token":
             f = dict(urllib.parse.parse_qsl(body.decode()))
             self.token_calls.append(f)
+            if self.token_status:
+                st, why = self.token_status.pop(0)
+                return h._send(st, {"error": why})
             if f["grant_type"] == "authorization_code":
                 if f["code"] != "good-code":
                     return h._send(400, {"error": "invalid_grant"})
-                return h._send(200, {"access_token": "AT", "refresh_token": "RT", "expires_in": 3600,
+                return h._send(200, {"access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "id_token": self.id_token(),
                                      "scope": self.scopes or " ".join(ALL_SCOPES)})
             if not self.refresh_ok:
                 return h._send(400, {"error": "invalid_grant"})
@@ -109,6 +123,8 @@ class FakeGoogle:
                                       "X-Goog-Upload-Chunk-Granularity": "1024"})
         if path.startswith("/session/"):
             s, cmd = self.sessions[path.split("/")[-1]], h.headers["X-Goog-Upload-Command"]
+            if cmd == "query" and s.get("final"):
+                return h._send(200, b"", {"X-Goog-Upload-Status": "final"})
             if cmd == "query":
                 return h._send(200, b"", {"X-Goog-Upload-Status": "active",
                                           "X-Goog-Upload-Size-Received": str(len(s["data"]))})
@@ -122,6 +138,9 @@ class FakeGoogle:
                 assert len(body) % 1024 == 0
                 return h._send(200)
             assert len(s["data"]) == s["size"]
+            if self.lose_final:
+                s["final"], self.lose_final = self.lose_final == "final", None
+                return h._send(503)
             tok = self.next_id("up")
             self.uploads[tok] = s["data"]
             return h._send(200, tok.encode())
@@ -172,9 +191,34 @@ class FakeGoogle:
                 out["nextPageToken"] = str(at + 2)
             return h._send(200, out)
         if path.startswith("/media/"):
-            data, mime = self.media[path[len("/media/"):]]
+            if self.redirect:
+                return h._send(302, b"", {"Location": self.redirect})
+            key = path[len("/media/"):]
+            data, mime = self.media[key]
+            if key in self.short:
+                self.short.discard(key)
+                h.send_response(200)
+                h.send_header("Content-Type", mime)
+                h.send_header("Content-Length", str(len(data)))
+                h.end_headers()
+                h.wfile.write(data[:-20])
+                h.close_connection = True
+                return None
+            if key in self.cut:
+                self.cut.discard(key)
+                h.send_response(200)
+                h.send_header("Content-Type", mime)
+                h.send_header("Transfer-Encoding", "chunked")
+                h.end_headers()
+                h.wfile.write(b"10\r\nabc")
+                h.close_connection = True
+                return None
             return h._send(200, data, {"Content-Type": mime})
         return h._send(404, {"error": {"code": 404, "message": path}})
+
+    def id_token(self) -> str:
+        body = base64.urlsafe_b64encode(json.dumps({"sub": self.sub}).encode()).rstrip(b"=").decode()
+        return f"e30.{body}.sig"
 
     def pickable(self, name: str, data: bytes, mime: str, *, video=False, created="2021-05-06T07:08:09Z", **meta) -> dict:
         key = hashlib.sha1(name.encode()).hexdigest()[:10]
@@ -184,5 +228,5 @@ class FakeGoogle:
                               "mediaFileMetadata": meta}}
 
 
-ALL_SCOPES = ("https://www.googleapis.com/auth/photoslibrary.appendonly",
+ALL_SCOPES = ("openid", "https://www.googleapis.com/auth/photoslibrary.appendonly",
               "https://www.googleapis.com/auth/photospicker.mediaitems.readonly")

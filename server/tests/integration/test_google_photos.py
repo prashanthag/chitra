@@ -118,7 +118,7 @@ def test_missing_permission_denied_and_bad_code(client, google):
         q = begin(client)
         r = client.get("/api/google/callback", query_string={"state": q["state"], **args})
         assert r.headers["Location"].endswith("=" + word)
-    google.scopes = fake_google.ALL_SCOPES[1]
+    google.scopes = fake_google.ALL_SCOPES[2]
     connect(client)
     r = client.post("/api/google/export", json={"ids": []})
     assert r.status_code == 409 and "permission" in r.get_json()["error"]
@@ -214,7 +214,8 @@ def test_an_album_is_mirrored_and_items_already_there_are_only_added(client, goo
     client.post(f"/api/user_albums/{aid}/items", json={"ids": new})
     client.post("/api/google/export", json={"album_id": aid})
     assert wait(gp._exports[0])["state"] == "done"
-    assert [len(a["items"]) for a in google.albums.values()] == [1]
+    assert [len(a["items"]) for a in google.albums.values()] == [3]      # with what was in it before
+    assert len(google.items) == 3
 
 
 @pytest.mark.req("REQ-GOOGLE-005")
@@ -418,6 +419,8 @@ def test_hostile_and_broken_archives(client, google, library):
     good = support.jpeg_bytes(color=(7, 7, 7))
     put_archive(library, "a.zip", {"Takeout/Google Photos/../../../../evil.jpg": good,
                                    "Takeout/Google Photos/X/.hidden.jpg": good,
+                                   "Takeout/Google Photos/X/.hidden.jpg.json": side(),
+                                   "Takeout/Google Photos/X/maybe-locked.jpg": good + b"1",
                                    "Takeout/Google Photos/X/n.json": b"[" * 5000,
                                    "Takeout/Google Photos/X/album.json": b'{"title": 5}'})
     (library.media / ".google-takeout" / "b.zip").write_bytes(b"not a zip")
@@ -430,7 +433,10 @@ def test_hostile_and_broken_archives(client, google, library):
     (library.media / ".google-takeout" / "c.tgz").write_bytes(whole.getvalue()[:40000])
     info = run_takeout(client)
     assert info["state"] == "done" and info["added"] == 1, info
-    assert info["failed"] == 2 and any("b.zip" in e for e in info["errors"]) and any("c.tgz" in e for e in info["errors"])
+    # maybe-locked.jpg: its details may have been in the part that is broken.
+    # And z.jpg is itself the picture that breaks off.
+    assert info["failed"] == 4 and any("maybe-locked" in e for e in info["errors"])
+    assert any("b.zip" in e for e in info["errors"]) and any("c.tgz" in e for e in info["errors"])
     assert not list(library.root.glob("evil.jpg")) and not list(library.media.rglob("evil.jpg"))
     assert [r["name"] for r in library.rows("SELECT name FROM media")] == ["hidden.jpg"]
 
@@ -473,3 +479,330 @@ def test_works_on_a_read_only_library_like_uploads_do(client, google, library, m
     monkeypatch.setattr(chitra, "READ_ONLY", True)
     put_archive(library, "t.zip", {Y + "a.jpg": support.jpeg_bytes()})
     assert run_takeout(client)["added"] == 1
+
+
+# ---------- from the first review ----------
+
+@pytest.mark.req("REQ-GOOGLE-010", "REQ-GOOGLE-011")
+def test_a_takeout_original_is_kept_beside_googles_poorer_copy(client, google, library):
+    connect(client)
+    client.post("/api/google/pick")
+    google.picked = [google.pickable("IMG_9.jpg", support.jpeg_bytes(size=(400, 300), taken="2020:01:02 03:04:05"), "image/jpeg")]
+    assert wait(gp._picks[0])["added"] == 1
+    put_archive(library, "t.zip", {Y + "IMG_9.jpg": support.jpeg_bytes(size=(400, 300), taken="2020:01:02 03:04:05", gps=(12.5, 77.5))})
+    assert run_takeout(client)["added"] == 1
+    assert len(library.rows("SELECT * FROM media WHERE lat IS NOT NULL")) == 1
+
+
+@pytest.mark.req("REQ-GOOGLE-012", "REQ-GOOGLE-013")
+def test_exports_of_two_people_do_not_mix(client, google, library):
+    one, two, three = (support.jpeg_bytes(color=(i, 200, i)) for i in (1, 60, 120))
+    put_archive(library, "takeout-20260101T000000Z-001.zip", {
+        Y + "IMG_1.jpg": one, Y + "IMG_1.jpg.json": side(1500000000, 12.0, 77.0),
+        Y + "IMG_2.jpg": three, Y + "IMG_2.jpg.json": side(1500000000)})
+    put_archive(library, "takeout-20260202T000000Z-001.zip", {
+        Y + "IMG_1.jpg": two, Y + "IMG_1.jpg.json": side(1400000000, 13.0, 78.0),
+        Y + "IMG_2.jpg": two + b"x", Y + "IMG_2.jpg.json": side(1500000000, inLockedFolder=True)})
+    info = run_takeout(client)
+    assert (info["added"], info["skipped_locked"], info["duplicate"]) == (3, 1, 0), info
+    got = sorted((r["taken_at"], r["lat"]) for r in library.rows("SELECT * FROM media WHERE name LIKE 'IMG_1%'"))
+    assert got == [(1400000000, 13.0), (1500000000, 12.0)]
+
+
+@pytest.mark.req("REQ-GOOGLE-006", "REQ-LOCK-002")
+@pytest.mark.parametrize("when", ["/v1/uploads", "batchCreate"])
+def test_a_photo_locked_while_it_is_sent_is_not_published(client, google, library, when):
+    ids = add(library, "A/a.jpg", "A/b.jpg")
+    connect(client)
+    if when == "batchCreate":
+        google.fail_next("batchCreate", 429)          # locked while the create call waits its turn
+    google.hooks[when] = lambda: library.set(ids[1], private_to=7)
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    assert "b.jpg" not in [i["name"] for i in google.items]
+    assert library.rows("SELECT status FROM google_exports WHERE media_id = ?", (ids[1],)) == [{"status": "skipped"}]
+
+
+@pytest.mark.req("REQ-GOOGLE-002", "REQ-GOOGLE-004")
+def test_another_google_account_starts_afresh_and_the_same_one_goes_on(client, google, library):
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    client.post("/api/google/disconnect")
+    connect(client)
+    assert client.post("/api/google/export", json={"ids": ids}).get_json()["already_sent"] == 1
+    google.sub = "person-2"
+    client.post("/api/google/disconnect")
+    connect(client)
+    assert client.post("/api/google/export", json={"ids": ids}).get_json()["queued"] == 1
+    wait(gp._exports[0])
+    assert len(google.items) == 2
+
+
+@pytest.mark.req("REQ-GOOGLE-013")
+def test_odd_entries_and_a_damaged_json_cost_only_themselves(client, google, library, monkeypatch):
+    pics = {n: support.jpeg_bytes(color=(i * 40, 9, 200)) for i, n in enumerate(("a.jpg", "b.jpg", "c.jpg"))}
+    put_archive(library, "t.zip", {**{Y + n: b for n, b in pics.items()},
+                                   Y + "a.jpg.json": side(1e30), Y + "b.jpg.json": side(inLockedFolder=True) + b" " * 50})
+    p = library.media / ".google-takeout" / "t.zip"
+    raw = p.read_bytes()
+    at = raw.index(b'"inLockedFolder"')
+    p.write_bytes(raw[:at] + b"X" + raw[at + 1:])                  # CRC of one JSON is wrong now
+    put_archive(library, "u.tgz", {Y + "bad\udcff.jpg": support.jpeg_bytes(color=(1, 250, 1))})
+    info = run_takeout(client)
+    assert info["state"] == "done" and info["total"] == info["done"] == 4, info
+    # b.jpg might be a locked one: held back and said so, not let in.
+    assert (info["added"], info["failed"]) == (3, 1) and "b.jpg" in info["errors"][0]
+    real = gp.store_file
+    monkeypatch.setattr(gp, "store_file", lambda tmp, name, **k: 1 / 0 if name == "x.jpg" else real(tmp, name, **k))
+    put_archive(library, "v.zip", {Y + "x.jpg": b"1", Y + "y.jpg": support.jpeg_bytes(color=(77, 77, 0))})
+    info = run_takeout(client)
+    assert info["state"] == "done" and info["added"] == 1 and any("x.jpg" in e for e in info["errors"])
+
+
+@pytest.mark.req("REQ-GOOGLE-003")
+def test_deleting_a_user_does_not_block_the_library_while_google_is_slow(accounts, google, library):
+    ids = add(library, "A/a.jpg")
+    connect(accounts.kit, admin=accounts.ana)
+    seen = []
+
+    def write():
+        conn = library.connect()
+        conn.execute("PRAGMA busy_timeout=200")
+        try:
+            conn.execute("UPDATE media SET archived = 0 WHERE id = ?", ids)
+            conn.commit()
+            seen.append("ok")
+        except Exception as e:
+            seen.append(str(e))
+        conn.close()
+    google.hooks["/revoke"] = write
+    kit = [u for u in accounts.ana.get("/api/users").get_json() if u["name"] == "kit"][0]["id"]
+    accounts.ana.delete(f"/api/users/{kit}")
+    assert seen == ["ok"]
+
+
+@pytest.mark.req("REQ-GOOGLE-008")
+def test_trouble_at_the_token_address_loses_nothing(client, google, library):
+    ids = add(library, "A/a.jpg", "A/b.jpg")
+    connect(client)
+    google.token_status = [(503, "busy")]
+    client.post("/api/google/export", json={"ids": ids[:1]})
+    assert wait(gp._exports[0])["state"] == "done"
+    gp._access.clear()
+    google.token_status = [(401, "invalid_client")] * 5
+    client.post("/api/google/export", json={"ids": ids})
+    info = wait(gp._exports[0])
+    assert info["state"] == "error" and "client" in info["error"]
+    assert client.get("/api/google/status").get_json()["export"]["pending"] == 1
+
+
+@pytest.mark.req("REQ-GOOGLE-003")
+def test_a_slow_picker_start_holds_up_nobody_else(client, google, library):
+    import threading
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    go = threading.Event()
+    google.hooks["/v1/sessions"] = lambda: go.wait(5)
+    t = threading.Thread(target=lambda: chitra.app.test_client().post("/api/google/pick"))
+    t.start()
+    try:
+        time.sleep(0.1)
+        t0 = time.time()
+        client.post("/api/google/export", json={"ids": ids})
+        assert time.time() - t0 < 2
+        assert wait(gp._exports[0])["state"] == "done"
+    finally:
+        go.set()
+        t.join()
+
+
+@pytest.mark.req("REQ-GOOGLE-009")
+def test_downloads_that_break_off_or_expire_are_fetched_again(client, google, library):
+    connect(client)
+    client.post("/api/google/pick")
+    google.fail_next("=d", 403)
+    items = [google.pickable(f"p{i}.jpg", support.jpeg_bytes(color=(i, i, 200)), "image/jpeg") for i in range(5)]
+    google.cut = {k for k in list(google.media)[2:4]}
+    google.short = {list(google.media)[4]}
+    google.picked = items
+    info = wait(gp._picks[0])
+    assert (info["state"], info["added"], info["failed"], info["done"], info["total"]) == ("done", 5, 0, 5, 5), info
+    whole = {data for data, _ in google.media.values()}
+    assert {chitra.Path(r["path"]).read_bytes() for r in library.rows("SELECT path FROM media")} == whole
+
+
+@pytest.mark.req("REQ-GOOGLE-002")
+def test_a_redirect_away_from_google_is_not_followed(client, google, library):
+    connect(client)
+    client.post("/api/google/pick")
+    google.redirect = "https://evil.example/x"
+    google.picked = [google.pickable("p.jpg", support.jpeg_bytes(), "image/jpeg")]
+    info = wait(gp._picks[0])
+    assert info["added"] == 0 and any("redirect" in e for e in [*info["errors"], info["error"] or ""])
+
+
+@pytest.mark.req("REQ-GOOGLE-005")
+@pytest.mark.parametrize("how", ["final", "active"])
+def test_a_lost_answer_to_the_last_piece(client, google, library, monkeypatch, how):
+    monkeypatch.setattr(gp, "RESUMABLE_FROM", 100)
+    monkeypatch.setattr(gp, "CHUNK", 1 << 20)
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    google.lose_final = how
+    client.post("/api/google/export", json={"ids": ids})
+    assert wait(gp._exports[0])["state"] == "done"
+    assert [i["bytes"] for i in google.items] == [library.path("A/a.jpg").read_bytes()]
+
+
+@pytest.mark.req("REQ-GOOGLE-008")
+def test_stop_remembers_what_was_sent_and_drops_the_rest(client, google, library, monkeypatch):
+    monkeypatch.setattr(gp, "BATCH_ITEMS", 1)
+    ids = add(library, "A/a.jpg", "A/b.jpg", "A/c.jpg")
+    connect(client)
+    google.hooks["batchCreate"] = lambda: chitra.app.test_client().post("/api/google/export/cancel")
+    client.post("/api/google/export", json={"ids": ids})
+    assert wait(gp._exports[0])["state"] == "cancelled"
+    assert len(google.items) == 1
+    google.hooks.clear()
+    d = client.post("/api/google/export", json={"ids": ids}).get_json()
+    assert (d["already_sent"], d["queued"]) == (1, 2)
+    wait(gp._exports[0])
+    assert sorted(i["name"] for i in google.items) == ["a.jpg", "b.jpg", "c.jpg"]
+
+
+@pytest.mark.req("REQ-GOOGLE-007")
+def test_a_photo_deleted_in_google_does_not_split_the_album(client, google, library):
+    ids = add(library, "A/a.jpg", "A/b.jpg", "A/c.jpg")
+    connect(client)
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    google.items = [i for i in google.items if i["name"] != "b.jpg"]
+    aid = client.post("/api/user_albums", json={"name": "Ooty", "media_ids": ids}).get_json()["album"]["id"]
+    client.post("/api/google/export", json={"album_id": aid})
+    assert wait(gp._exports[0])["state"] == "done"
+    assert [len(a["items"]) for a in google.albums.values()] == [3]
+    assert sorted(i["name"] for i in google.items) == ["a.jpg", "b.jpg", "c.jpg"]
+
+
+@pytest.mark.req("REQ-GOOGLE-004")
+def test_an_album_and_the_same_photo_alone_upload_it_once(client, google, library):
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    aid = client.post("/api/user_albums", json={"name": "Ooty", "media_ids": ids}).get_json()["album"]["id"]
+    with chitra.app.app_context():
+        gp.queue_export(0, ids, aid, False)
+        gp.queue_export(0, ids, 0, False)
+    gp.start_export(0)
+    wait(gp._exports[0])
+    assert len(google.items) == 1 and google.count("/v1/uploads") == 1
+
+
+@pytest.mark.req("REQ-GOOGLE-007")
+def test_an_album_deleted_or_locked_here_before_sending_is_not_made_there(client, google, library):
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    aid = client.post("/api/user_albums", json={"name": "Ooty", "media_ids": ids}).get_json()["album"]["id"]
+    with chitra.app.app_context():
+        gp.queue_export(0, ids, aid, False)
+    library.execute("UPDATE albums SET private_to = 7")
+    gp.start_export(0)
+    assert wait(gp._exports[0])["state"] == "done"
+    assert google.albums == {} and google.items == []
+
+
+@pytest.mark.req("REQ-GOOGLE-013", "REQ-SHARE-001")
+def test_an_import_does_not_publish_through_a_shared_album(client, google, library):
+    ids = add(library, "A/mine.jpg")
+    aid = client.post("/api/user_albums", json={"name": "Family", "media_ids": ids}).get_json()["album"]["id"]
+    client.post(f"/api/user_albums/{aid}/share")
+    put_archive(library, "t.zip", {A + "a.jpg": support.jpeg_bytes(color=(3, 3, 99)), A + "metadata.json": b'{"title": "Family"}'})
+    run_takeout(client)
+    counts = {a["id"]: a["count"] for a in client.get("/api/user_albums").get_json()}
+    assert counts.pop(aid) == 1 and list(counts.values()) == [1]
+    (new,) = counts
+    client.post(f"/api/user_albums/{new}/share")
+    run_takeout(client)                               # already in an album of that name
+    assert len(client.get("/api/user_albums").get_json()) == 2
+
+
+@pytest.mark.req("REQ-GOOGLE-013", "REQ-LOCK-002")
+def test_locked_items_stay_invisible_in_albums_and_failure_lists(client, google, library):
+    ids = add(library, "A/secret.jpg")
+    connect(client)
+    google.item_status["secret.jpg"] = {"code": 3, "message": "no"}
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    assert len(client.get("/api/google/status").get_json()["export"]["failures"]) == 1
+    library.set(ids[0], private_to=7)
+    assert client.get("/api/google/status").get_json()["export"]["failures"] == []
+    put_archive(library, "t.zip", {A + "s.jpg": library.path("A/secret.jpg").read_bytes(), A + "metadata.json": b'{"title": "Ooty"}',
+                                   A + "s.jpg.json": side(favorited=True),
+                                   "Takeout/Google Photos/Locked Folder/q.jpg": support.jpeg_bytes(color=(0, 0, 9))})
+    info = run_takeout(client)
+    assert (info["duplicate"], info["skipped_locked"], info["added"]) == (1, 1, 0)
+    assert library.rows("SELECT * FROM album_media") == [] and library.rows("SELECT * FROM favorites") == []
+
+
+@pytest.mark.req("REQ-GOOGLE-002")
+def test_a_sign_in_expires(client, google):
+    client.post("/api/google/client", json=CLIENT)
+    q = begin(client)
+    gp._flows[q["state"]]["expires"] = time.time() - 1
+    r = client.get("/api/google/callback", query_string={"state": q["state"], "code": "good-code"})
+    assert r.headers["Location"].endswith("=expired") and google.token_calls == []
+
+
+@pytest.mark.req("REQ-GOOGLE-011", "REQ-GOOGLE-014")
+def test_one_import_at_a_time_and_its_archives_stay_meanwhile(client, google, library, monkeypatch):
+    import threading
+    put_archive(library, "t.zip", {Y + f"{i}.jpg": support.jpeg_bytes(color=(i, 9, 9)) for i in range(3)})
+    go, real = threading.Event(), gp.store_file
+    monkeypatch.setattr(gp, "store_file", lambda *a, **k: (go.wait(10), real(*a, **k))[1])
+    client.post("/api/google/takeout/import")
+    try:
+        assert client.post("/api/google/takeout/import").status_code == 409
+        assert client.post("/api/google/takeout/clear").status_code == 409
+        client.post("/api/google/takeout/cancel")
+    finally:
+        go.set()
+    info = wait(gp._takeout)
+    assert info["state"] == "cancelled" and info["added"] <= 1
+    assert list((library.media / "uploads" / ".incoming").iterdir()) == []
+
+
+@pytest.mark.req("REQ-GOOGLE-001")
+def test_a_wrong_client_can_be_corrected(client, google, library):
+    connect(client)
+    client.post("/api/google/client", json={**CLIENT, "client_secret": "new"})
+    assert client.get("/api/google/status").get_json()["connected"]
+    client.post("/api/google/client", json={**CLIENT, "client_id": "9-z.apps.googleusercontent.com"})
+    assert not client.get("/api/google/status").get_json()["connected"]      # it belonged to the old client
+
+
+@pytest.mark.req("REQ-GOOGLE-008")
+def test_a_cancel_is_never_slept_through():
+    job = gp.Job(0)
+    real = job.wake.clear
+    job.wake.set()
+    job.wake.clear = lambda: (job.cancel(), real())     # the cancel lands between waking and clearing
+    with pytest.raises(gp.GoogleError):
+        job.sleep(5)
+
+
+@pytest.mark.req("REQ-GOOGLE-004", "REQ-GOOGLE-008")
+def test_a_new_start_waits_for_the_stopped_job_to_end(client, google, library):
+    import threading
+    ids = add(library, "A/a.jpg")
+    connect(client)
+    go = threading.Event()
+    old = gp._exports[0] = gp.Job(0).start(lambda job: go.wait(10))
+    old.cancel()
+    try:
+        client.post("/api/google/export", json={"ids": ids})
+        time.sleep(0.3)
+        assert gp._exports[0] is not old and google.items == []
+    finally:
+        go.set()
+    assert wait(gp._exports[0])["state"] == "done" and len(google.items) == 1

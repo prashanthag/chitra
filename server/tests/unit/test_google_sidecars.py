@@ -1,4 +1,6 @@
 """Finding the JSON that belongs to a photo in a Takeout export."""
+import time
+
 import pytest
 
 import google_photos as gp
@@ -42,6 +44,28 @@ def test_does_not_take_a_neighbours_json():
     assert s.find(LONG) is None                     # same first 46 characters, another photo
     s.add(LONG[:46] + ".json", a)
     assert s.find(LONG) is a
+
+
+@pytest.mark.req("REQ-GOOGLE-012", "REQ-GOOGLE-013")
+def test_two_different_jsons_for_one_name_give_neither_date_but_keep_the_lock():
+    s = gp.Sidecars()
+    s.add("IMG.jpg.json", {"title": "IMG.jpg", "taken": 1.0, "inLockedFolder": False})
+    s.add("IMG.jpg.json", {"title": "IMG.jpg", "taken": 1.0, "inLockedFolder": False})
+    assert s.find("IMG.jpg")["taken"] == 1.0                    # the same twice is no conflict
+    s.add("IMG.jpg.json", {"title": "IMG.jpg", "taken": 2.0, "inLockedFolder": True})
+    f = s.find("IMG.jpg")
+    assert f.get("taken") is None and f["inLockedFolder"] and f["conflict"]
+
+
+@pytest.mark.req("REQ-GOOGLE-011")
+def test_a_big_folder_is_matched_quickly():
+    s = gp.Sidecars()
+    for i in range(10_000):
+        s.add(f"IMG_{i:05}.jpg.supplemental-metadata.json", {"title": f"IMG_{i:05}.jpg"})
+    t = time.perf_counter()
+    assert all(s.find(f"IMG_{i:05}.jpg") for i in range(10_000))
+    assert not any(s.find(f"MOV_{i:05}.mp4") for i in range(10_000))
+    assert time.perf_counter() - t < 5
 
 
 @pytest.mark.req("REQ-GOOGLE-012")
