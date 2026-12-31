@@ -36,6 +36,8 @@
 - **MAC-19 Five files that always fail blocked all files after them**: they now go last in the next sync.
 - **MAC-20 Changing the server address during a delete checked the files on the new server** (no test).
 - **MAC-21 A failed Photos export left a partial temp file** (no test). Bursts are no longer deleted, since only one of their photos is synced.
+- **MAC-22 The app stayed "Offline", with Sync Now disabled, after the server came back**: its state was read only at launch, at sign-in or -out and by the refresh button, so an app opened during a server restart looked offline for days while its hourly sync worked. A sync now updates it and says so when the server does not answer, the app checks again when it comes to the front and every 30 seconds while its window is open, and Sync Now always works. A check that is cancelled (window closed, Stop pressed) no longer counts as "Offline". The 30-second check and the button itself have no test.
+- **MAC-23 No way to add a folder where its folders are listed**: Free Up Space > Local Folders had no Add Folder button, and picking a folder already in the list did nothing without saying so. Both pages now have the button and say what happened.
 - The default server address was `192.168.68.86`, which does not answer; it is now `192.168.68.74`.
 
 ## Server, web, Android and iOS (2026-12-21, from an independent review; server tests: `ReusedPathTests`)

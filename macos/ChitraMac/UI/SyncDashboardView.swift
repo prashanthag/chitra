@@ -33,7 +33,6 @@ struct SyncDashboardView: View {
                                     Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(sync.serverHealthy != true)
                             }
                         }
 
@@ -136,11 +135,7 @@ struct SyncDashboardView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button {
-                                pickFolder()
-                            } label: {
-                                Label("Add Folder…", systemImage: "folder.badge.plus")
-                            }
+                            AddFolderButton { folderActionMessage = $0 }
                         }
 
                         if settings.watchedFolders.isEmpty {
@@ -186,11 +181,11 @@ struct SyncDashboardView: View {
                                     .help("Stop watching folder (keeps files on disk)")
                                 }
                             }
-                            if let msg = sync.deleteStatus ?? folderActionMessage {
-                                Text(msg)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                        }
+                        if let msg = sync.deleteStatus ?? folderActionMessage {
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(6)
@@ -258,18 +253,23 @@ struct SyncDashboardView: View {
             }
         }
     }
+}
 
-    private func pickFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.prompt = "Add Folder"
-        if panel.runModal() == .OK {
-            for url in panel.urls {
-                settings.addFolder(url.path)
-            }
-            sync.refreshFolderSummaries()
+/// Lets the user pick folders to back up, and reports what happened.
+struct AddFolderButton: View {
+    @EnvironmentObject var sync: SyncEngine
+    let onResult: (String) -> Void
+
+    var body: some View {
+        Button {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = true
+            panel.prompt = "Add Folder"
+            if panel.runModal() == .OK { onResult(sync.addFolders(panel.urls.map(\.path))) }
+        } label: {
+            Label("Add Folder…", systemImage: "folder.badge.plus")
         }
     }
 }

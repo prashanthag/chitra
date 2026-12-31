@@ -241,8 +241,13 @@ final class DeleteFlowTests: XCTestCase {
 
     func testServerLostDuringSyncStopsItWithTheReason() async throws { // MAC-10
         try file("a.jpg")
-        server.stop()
-        try await sync()
+        settings.watchedFolders = [root.path]
+        engine.startSync()
+        let deadline = Date().addingTimeInterval(10)
+        while engine.progress.total == 0, Date() < deadline { await Task.yield() }
+        XCTAssertEqual(engine.progress.total, 1)
+        server.stop() // it was there when the sync began
+        while engine.progress.running { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(engine.progress.uploaded, 0)
         XCTAssertTrue(engine.lastSyncSummary?.hasPrefix("Stopped: The server could not confirm") == true, engine.lastSyncSummary ?? "")
         XCTAssertTrue(engine.backedUpItems.isEmpty)
@@ -422,6 +427,58 @@ final class DeleteFlowTests: XCTestCase {
         let res = await deleting
         XCTAssertEqual(res.deletedCount, 5, res.message)
         XCTAssertNil(engine.deleteStatus)
+    }
+
+    func testASyncThatReachesTheServerEndsOffline() async throws { // MAC-22
+        let up = settings.serverURL
+        settings.serverURL = "http://127.0.0.1:9" // nothing listens there
+        await engine.refreshServerAndAuth()
+        XCTAssertEqual(engine.serverHealthy, false)
+        settings.serverURL = up
+        try file("a.jpg")
+        try await sync()
+        XCTAssertEqual(engine.progress.uploaded, 1, "\(engine.logs)")
+        XCTAssertEqual(engine.serverHealthy, true)
+        XCTAssertTrue(engine.serverInfoText.hasPrefix("Connected"), engine.serverInfoText)
+        server.stop()
+        for path in [[], ["new.jpg"]] { // with nothing to send, and with a new file
+            for name in path { try file(name) }
+            try await sync()
+            XCTAssertEqual(engine.serverHealthy, false)
+            XCTAssertEqual(engine.lastSyncSummary, "Not synced: the server does not answer")
+        }
+    }
+
+    func testACancelledCheckDoesNotMeanOffline() async throws { // MAC-22
+        await engine.refreshServerStatus()
+        XCTAssertEqual(engine.serverHealthy, true)
+        let check = Task { await engine.refreshServerStatus() } // closing the window cancels it
+        check.cancel()
+        await check.value
+        XCTAssertEqual(engine.serverHealthy, true, engine.serverInfoText)
+        XCTAssertNotNil(engine.authState)
+        engine.startSync()
+        engine.stopSync()
+        for _ in 0..<250 {
+            try await Task.sleep(for: .milliseconds(20))
+            if !engine.progress.running { break }
+        }
+        XCTAssertFalse(engine.progress.running)
+        XCTAssertEqual(engine.serverHealthy, true, engine.serverInfoText)
+        XCTAssertEqual(engine.lastSyncSummary, "Sync stopped")
+    }
+
+    func testAddingAFolderSaysWhatHappenedAndIsBackedUp() async throws { // MAC-23
+        try file("a.jpg")
+        let first = engine.addFolders([root.path])
+        XCTAssertTrue(first.hasPrefix("Added \"\(root.lastPathComponent)\""), first)
+        XCTAssertTrue(engine.addFolders([root.path + "/"]).hasPrefix("Already in the list"))
+        XCTAssertEqual(settings.watchedFolders, [root.path])
+        for _ in 0..<100 where engine.folderSummaries.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(engine.folderSummaries.map(\.totalMediaCount), [1])
+        engine.startSync()
+        repeat { try await Task.sleep(for: .milliseconds(50)) } while engine.progress.running
+        XCTAssertEqual(engine.progress.uploaded, 1, "\(engine.logs)")
     }
 
     func testServerLostInTheMiddleOfASync() async throws { // MAC-10, MAC-19

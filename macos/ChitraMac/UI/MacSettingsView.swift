@@ -67,7 +67,7 @@ struct MacSettingsView: View {
                         }
                     }
                 } else {
-                    Text("This server does not require login.")
+                    Text(sync.serverHealthy == true ? "This server does not require login." : "The server does not answer.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

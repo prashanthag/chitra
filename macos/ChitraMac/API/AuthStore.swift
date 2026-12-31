@@ -119,11 +119,13 @@ final class AppSettings: ObservableObject {
         self.autoSyncMinutes = defaults.object(forKey: Key.autoSyncMinutes) as? Int ?? 30
     }
 
-    func addFolder(_ path: String) {
+    /// False when the folder is already in the list.
+    @discardableResult
+    func addFolder(_ path: String) -> Bool {
         let std = (path as NSString).standardizingPath
-        if !watchedFolders.contains(std) {
-            watchedFolders.append(std)
-        }
+        guard !watchedFolders.contains(std) else { return false }
+        watchedFolders.append(std)
+        return true
     }
 
     func removeFolder(_ path: String) {

@@ -116,6 +116,9 @@ final class SyncEngine: ObservableObject {
     var uploadFault: ((String) -> Error?)?
     private var syncTask: Task<Void, Never>?
     private var autoTimer: Timer?
+    private var folderScan = 0
+    private var statusCheck = 0
+    private var shownStatusCheck = 0
     private let settings: AppSettings
     private let ledger: SyncLedger
 
@@ -133,17 +136,41 @@ final class SyncEngine: ObservableObject {
         if logs.count > 200 { logs.removeLast(logs.count - 200) }
     }
 
-    func refreshServerAndAuth() async {
-        let api = ChitraAPI(serverURL: settings.serverURL)
+    /// Asks the server only; local photos and folders are not read.
+    func refreshServerStatus() async {
+        statusCheck += 1
+        let check = statusCheck
+        let url = settings.serverURL
+        let api = ChitraAPI(serverURL: url)
+        let healthy: Bool, info: String
         do {
             let h = try await api.health()
-            serverHealthy = h.ok
-            serverInfoText = "Connected · \(h.itemsIndexed) items on server"
+            healthy = h.ok
+            info = "Connected · \(h.itemsIndexed) items on server"
         } catch {
-            serverHealthy = false
-            serverInfoText = "Unreachable (\(error.localizedDescription))"
+            healthy = false
+            info = "Unreachable (\(error.localizedDescription))"
         }
-        authState = try? await api.authState()
+        let auth = healthy ? try? await api.authState() : nil
+        // Not a cancelled check, which says nothing about the server, nor an
+        // answer older than the one shown or from the previous server.
+        guard !Task.isCancelled, check > shownStatusCheck, url == settings.serverURL else { return }
+        shownStatusCheck = check
+        serverHealthy = healthy
+        serverInfoText = info
+        authState = auth
+    }
+
+    /// Adds folders to back up, and says what happened.
+    func addFolders(_ paths: [String]) -> String {
+        let names = paths.filter { settings.addFolder($0) }.map { "\"\(($0 as NSString).lastPathComponent)\"" }
+        refreshFolderSummaries()
+        if names.isEmpty { return "Already in the list. Press Sync Now on the Sync page to upload what is new." }
+        return "Added \(names.joined(separator: ", ")). Press Sync Now on the Sync page to upload the photos and videos in it."
+    }
+
+    func refreshServerAndAuth() async {
+        await refreshServerStatus()
         photosAuthorized = MacMediaSources.hasPhotosAccess()
         if photosAuthorized {
             albums = MacMediaSources.listPhotosAlbums()
@@ -183,6 +210,8 @@ final class SyncEngine: ObservableObject {
     }
 
     func refreshFolderSummaries() {
+        folderScan += 1
+        let scan = folderScan
         let folders = settings.watchedFolders
         let synced = ledger.syncedStates(for: settings.serverURL)
         Task.detached(priority: .utility) {
@@ -204,7 +233,8 @@ final class SyncEngine: ObservableObject {
                 ))
             }
             await MainActor.run { [summaries] in
-                self.folderSummaries = summaries
+                // An older, slower scan must not replace a newer one.
+                if scan == self.folderScan { self.folderSummaries = summaries }
             }
         }
     }
@@ -244,9 +274,20 @@ final class SyncEngine: ObservableObject {
             refreshBackedUpList()
         }
 
+        await refreshServerStatus()
+        if Task.isCancelled {
+            progress.phase = "Stopped"
+            lastSyncSummary = "Sync stopped"
+            return
+        }
+        guard serverHealthy == true else {
+            progress.phase = "Server not reachable"
+            lastSyncSummary = "Not synced: the server does not answer"
+            log("Not synced: \(serverInfoText)")
+            return
+        }
         // Check auth before scanning/uploading.
-        if let auth = try? await api.authState(), auth.authRequired, auth.user == nil {
-            authState = auth
+        if let auth = authState, auth.authRequired, auth.user == nil {
             progress.phase = "Sign in required"
             lastSyncSummary = "Not synced: sign in first (Settings → Account)"
             log("Sync paused: server requires sign-in (open Settings → Account)")

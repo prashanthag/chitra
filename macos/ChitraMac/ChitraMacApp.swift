@@ -13,6 +13,12 @@ struct ChitraMacApp: App {
                 .frame(minWidth: 860, minHeight: 560)
                 .task {
                     await sync.refreshServerAndAuth()
+                    while (try? await Task.sleep(for: .seconds(30))) != nil { // nil: the window closed
+                        await sync.refreshServerStatus()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await sync.refreshServerStatus() }
                 }
         }
         .defaultSize(width: 1020, height: 680)

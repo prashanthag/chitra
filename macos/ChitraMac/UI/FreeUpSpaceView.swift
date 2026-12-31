@@ -1,6 +1,18 @@
 import SwiftUI
 
+/// Keeps a long list of folders from pushing the items off the page.
+private struct FolderList<Content: View>: View {
+    let scrolls: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let rows = VStack(alignment: .leading, spacing: 8) { content }
+        if scrolls { ScrollView { rows }.frame(height: 170) } else { rows }
+    }
+}
+
 struct FreeUpSpaceView: View {
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var sync: SyncEngine
 
     @State private var selectedKeys: Set<String> = []
@@ -87,7 +99,8 @@ struct FreeUpSpaceView: View {
                         Text("Local Folders").tag("folder")
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    .labelsHidden()
+                    .fixedSize()
 
                     TextField("Filter by filename or folder…", text: $searchText)
                         .textFieldStyle(.roundedBorder)
@@ -108,9 +121,17 @@ struct FreeUpSpaceView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if !sync.folderSummaries.isEmpty {
-                    GroupBox("Folders") {
-                        VStack(alignment: .leading, spacing: 8) {
+                if filterSource != "photos" {
+                    GroupBox {
+                        FolderList(scrolls: sync.folderSummaries.count > 4) {
+                            if sync.folderSummaries.isEmpty {
+                                Text(settings.watchedFolders.isEmpty ? "No local folders added yet."
+                                     : settings.watchedFolders.contains { FileManager.default.fileExists(atPath: $0) } ? "Reading the folders…"
+                                     : "The folders cannot be found. Is their drive connected?")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             ForEach(sync.folderSummaries) { folder in
                                 HStack(spacing: 10) {
                                     Image(systemName: "folder.fill")
@@ -155,10 +176,17 @@ struct FreeUpSpaceView: View {
                             }
                         }
                         .padding(4)
+                    } label: {
+                        HStack {
+                            Text("Folders")
+                            Spacer()
+                            AddFolderButton { statusBanner = $0 }
+                        }
                     }
                 }
             }
             .padding(16)
+            .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
