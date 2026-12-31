@@ -156,6 +156,16 @@
   .modal .row { display:flex; align-items:center; gap:10px; } .modal .err { color:#ff8a8a; font-size:12px; }
   .pwrow { display:flex; align-items:center; gap:6px; } .pwrow input { flex:1; min-width:0; }
   .pwrow .eye { background:var(--panel2); border:1px solid var(--line); color:var(--txt); border-radius:8px; padding:6px 9px; cursor:pointer; font-size:14px; }
+  #googlepop .box { width:min(560px, 94vw); max-height:90vh; overflow:auto; font-size:13px; line-height:1.45; }
+  #googlepop h3 { display:flex; align-items:center; justify-content:space-between; }
+  #googlepop h4 { margin:0 0 6px; font-size:13px; }
+  #googlepop section { border-top:1px solid var(--line); padding-top:12px; }
+  #googlepop p, #googlepop ol { margin:0 0 8px; } #googlepop ol { padding-left:20px; }
+  #googlepop .dim { color:var(--dim); } #googlepop .bad { color:#ff8a8a; }
+  #googlepop input[type=text], #googlepop input[type=password] { width:100%; margin-bottom:6px; background:var(--panel2);
+        border:1px solid var(--line); color:var(--txt); padding:8px 10px; border-radius:8px; }
+  #googlepop progress { width:100%; height:8px; accent-color:var(--accent); }
+  #googlepop a { color:#8fb0ff; }
   #accountpop { position:fixed; left:18px; bottom:18px; width:320px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; display:none; z-index:200; box-shadow:0 10px 30px rgba(0,0,0,.5); font-size:13px; }
   #accountpop.on { display:block; }
   #accountpop h4 { margin:0 0 10px; font-size:13px; display:flex; align-items:center; } #accountpop h4 .x { margin-left:auto; cursor:pointer; color:var(--dim); }
@@ -248,6 +258,7 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
     <div class="item" data-view="locked" tabindex="0" role="button"><span class="ic">🔒</span> Locked</div>
     <div class="item" data-view="trash" tabindex="0" role="button"><span class="ic">🗑</span> Trash</div>
     <div class="sep"></div>
+    <div class="item" id="navGoogle" tabindex="0" role="button" onclick="openGoogle()"><span class="ic">⇄</span> Google Photos</div>
     <div class="item" id="navAccount" tabindex="0" role="button" onclick="openAccount()"><span class="ic">👤</span> <span id="accountLabel">Account</span></div>
   </nav>
 
@@ -259,6 +270,7 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
       <button class="btn" id="selAlbum" onclick="openAlbumPicker([...state.sel])">＋ Album</button>
       <button class="btn" id="selRemove" onclick="removeSelFromAlbum()">− Remove from album</button>
       <button class="btn" id="selMove" onclick="moveSel()">⇢ Move to folder</button>
+      <button class="btn" id="selGoogle" onclick="sendToGoogle({ids:[...state.sel]})">⇄ Send to Google Photos</button>
       <button class="btn" id="selLock" onclick="lockSel(true)">🔒 Lock</button>
       <button class="btn" id="selUnlock" onclick="lockSel(false)">🔓 Unlock</button>
       <span style="margin-left:auto"></span>
@@ -341,6 +353,16 @@ body.nodelete #vMove, body.nodelete #vTrash, body.nodelete .editonly { display:n
     <button class="btn" id="shareImgBtn" onclick="shareCopyImage()">Copy image</button>
     <button class="btn" id="shareLinkBtn" onclick="shareCopyLink()">Copy link</button>
     <div class="row"><button class="btn" onclick="$('#sharepop').classList.remove('on')">Close</button><span class="err" id="shareErr"></span></div>
+  </div>
+</div>
+<div id="googlepop" class="modal" role="dialog" aria-modal="true" aria-labelledby="googleTitle">
+  <div class="box">
+    <h3 id="googleTitle">Google Photos <button class="btn" aria-label="Close" onclick="closeGoogle()">✕</button></h3>
+    <div id="gConnect"></div>
+    <section id="gSend"><h4>Send to Google Photos</h4><div id="gSendBody"></div></section>
+    <section id="gPick"><h4>Bring in a few photos</h4><div id="gPickBody"></div></section>
+    <section id="gTakeout"><h4>Bring in your whole Google library</h4><div id="gTakeoutBody"></div>
+      <input id="gFiles" type="file" accept=".zip,.tgz,.gz" multiple style="display:none" onchange="addArchives(this.files)" /></section>
   </div>
 </div>
 <div id="accountpop">
@@ -755,6 +777,7 @@ function updateSelBar(){
   $('#selRemove').style.display = state.view==='ualbum'? '':'none';
   const locked = state.view==='locked';
   $('#selMove').style.display = (inTrash || locked)? 'none':'';
+  $('#selGoogle').style.display = (inTrash || locked)? 'none':'';
   $('#selLock').style.display = (inTrash || locked || !isAdmin())? 'none':'';
   $('#selUnlock').style.display = locked? '':'none';
   $('#selTrash').style.display = inTrash? 'none':'';
@@ -961,6 +984,7 @@ async function loadUserAlbum(id, retried=false){
     <span class="acts">
       <button class="btn" id="crumbRename">Rename</button>
       ${a.locked? '' : `<button class="btn" onclick="shareAlbum(${a.id})">${a.share_token? 'Share link' : 'Share'}</button>`}
+      ${a.locked? '' : `<button class="btn" onclick="sendToGoogle({album_id:${a.id}})">⇄ Send to Google Photos</button>`}
       ${isAdmin()? `<button class="btn" onclick="lockAlbum(${a.id}, ${a.locked? 'false':'true'})">${a.locked? '🔓 Unlock album' : '🔒 Lock album'}</button>` : ''}
       ${canDelete()? `<button class="btn danger" onclick="deleteAlbum(${a.id})">Delete album</button>` : ''}
     </span>`;
@@ -1867,6 +1891,147 @@ window.addEventListener('drop', e=>{
   if(e.dataTransfer && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
 });
 
+// ---------- Google Photos ----------
+const GP = {s:null, t:null, sending:null, html:{}};
+const post = (p, body) => api(p, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})});
+// Posts and returns the answer; a refusal is shown in the server's words.
+async function gpost(p, body){
+  const r = await post('/api/google/'+p, body);
+  let d = {}; try{ d = await r.json(); }catch(e){}
+  if(!r.ok){ if(r.status!==401) alertGoogle(d.error || `Something went wrong (${r.status})`); return null; }
+  return d;
+}
+function alertGoogle(msg){ toast(msg); const t=$('#toast'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('on'), 6000); }
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n===1?'':'s'}`;
+function fmtBytes(b){ const u=['B','KB','MB','GB','TB']; let i=0; while(b>=1000 && i<4){ b/=1000; i++; } return `${b<10&&i? b.toFixed(1) : Math.round(b)} ${u[i]}`; }
+async function openGoogle(){ GP.html = {}; $('#googlepop').classList.add('on'); await refreshGoogle(); }
+function closeGoogle(){ $('#googlepop').classList.remove('on'); clearTimeout(GP.t); }
+// Redraws a part only when it changed, so typing and focus survive polling.
+function gset(id, html){ if(GP.html[id]!==html){ GP.html[id]=html; $('#'+id).innerHTML=html; } }
+async function refreshGoogle(){
+  clearTimeout(GP.t);
+  try{ GP.s = await getJSON('/api/google/status'); renderGoogle(); }
+  catch(e){ if(e.status===401){ closeGoogle(); return; } gset('gConnect', '<p class="bad">Cannot reach the server.</p>'); }
+  if($('#googlepop').classList.contains('on')) GP.t = setTimeout(refreshGoogle, 2000);
+}
+function renderGoogle(){
+  const s = GP.s, onHttps = location.protocol==='https:' || ['localhost','127.0.0.1'].includes(location.hostname);
+  let c;
+  if(s.connected) c = `<p>✓ Connected to your Google account. <button class="btn" onclick="disconnectGoogle()">Disconnect</button></p>`;
+  else if(!s.configured) c = s.admin? `<p><b>One-time setup.</b> Google needs your own free “client ID” before Chitra may talk to it:</p>
+    <ol><li>In the <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud console</a>, create a project.</li>
+    <li>Enable the <a href="https://console.cloud.google.com/apis/library/photoslibrary.googleapis.com" target="_blank" rel="noopener">Photos Library API</a> and the <a href="https://console.cloud.google.com/apis/library/photospicker.googleapis.com" target="_blank" rel="noopener">Photos Picker API</a>.</li>
+    <li>Set up the <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">consent screen</a> (External), then publish the app: in “Testing”, Google signs you out every 7 days.</li>
+    <li>Create a <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">client</a> of type “Web application” with this redirect address:<br><code>${esc((onHttps? location.origin : 'https://your-chitra-address') + '/api/google/callback')}</code></li></ol>
+    <input id="gId" type="text" placeholder="Client ID" aria-label="Client ID" autocomplete="off" /><input id="gSecret" type="password" placeholder="Client secret" aria-label="Client secret" autocomplete="off" />
+    <button class="btn accent" onclick="saveGoogleClient()">Save</button>` : '<p>An admin has to set up Google Photos first.</p>';
+  else c = onHttps? `<p>Sign in to the Google account you want to use. Chitra can add photos to it and receive the ones you pick; it cannot see the rest.</p><button class="btn accent" onclick="connectGoogle()">Connect Google Photos</button>`
+    : `<p>To connect, open Chitra by its <b>https</b> address: Google does not accept ${esc(location.origin)}.</p>`;
+  gset('gConnect', c);
+
+  const x = s.export; let e = '';
+  if(x.pending || x.done || x.failed){
+    const all = x.pending + x.done + x.failed;
+    e += `<progress max="${all}" value="${x.done+x.failed}" aria-label="Sent"></progress><p>${x.done.toLocaleString()} sent, ${x.pending.toLocaleString()} waiting${x.failed? `, <span class="bad">${x.failed.toLocaleString()} failed</span>`:''}${x.skipped? `, ${x.skipped.toLocaleString()} skipped`:''}</p>`;
+  }
+  if(x.state==='waiting') e += `<p>${esc(x.error)}. It goes on by itself within the hour.</p>`;
+  else if(x.state==='error') e += `<p class="bad">${esc(x.error)}</p>`;
+  if(x.failures.length) e += `<details><summary>What failed</summary>${x.failures.map(f=>`<div class="dim">${esc(f.name)}: ${esc(f.error)}</div>`).join('')}</details>`;
+  if(s.can_send && (x.failed || (x.pending && x.state!=='running'))) e += `<button class="btn" onclick="gpost('export/retry').then(refreshGoogle)">Try again</button> `;
+  if(x.pending) e += `<button class="btn" onclick="gpost('export/cancel').then(refreshGoogle)">Stop sending</button>`;
+  gset('gSendBody', (e || '<p>Select photos, or open an album, and press “Send to Google Photos”.</p>') + '<p class="dim">Originals are sent and count toward your Google storage. Locked photos are never sent.</p>');
+
+  const p = s.pick; let k = '';
+  if(p && p.state==='picking') k = `<p>Pick your photos in the Google window, then press Done there. <button class="btn" onclick="gpost('pick/cancel').then(refreshGoogle)">Cancel</button></p>`;
+  else{
+    if(p && p.state==='running') k = `<progress max="${p.total||1}" value="${p.done}" aria-label="Received"></progress><p>${p.done} of ${p.total}</p><button class="btn" onclick="gpost('pick/cancel').then(refreshGoogle)">Stop</button>`;
+    else k = (p? jobResult(p) : '') + `<button class="btn" onclick="pickGoogle()" ${s.can_pick? '':'disabled'}>Pick from Google Photos</button>`;
+  }
+  gset('gPickBody', `<p class="dim">Up to 2,000 at a time. Google leaves out the location of photos and re-encodes videos; use the full import below for untouched originals.</p>` + k);
+
+  $('#gTakeout').style.display = s.admin? '' : 'none';
+  if(s.admin){
+    const t = s.takeout, j = t.job, busy = j && j.state==='running', ready = t.archives.filter(a=>a.complete).length;
+    let h = `<p>Google lets no app read a whole library, so this uses its own export, with original files, dates, places, albums and favourites:</p>
+      <ol><li>On <a href="https://takeout.google.com/settings/takeout/custom/photos" target="_blank" rel="noopener">Google Takeout</a>, export only Google Photos and download every part.</li>
+      <li>Add all parts here, then import. Photos you already have are not added twice.</li></ol>`;
+    h += t.archives.map(a=>`<div>${a.complete? '✓':'…'} ${esc(a.name)} <span class="dim">${fmtBytes(a.size)}${a.complete? '' : (GP.sending===a.name? ' received' : ' received, not complete: add the same file again to go on')}</span></div>`).join('');
+    if(busy) h += `<progress max="${j.total||1}" value="${j.done}" aria-label="Imported"></progress><p>${j.done.toLocaleString()} of ${j.total.toLocaleString()} <span class="dim">${esc(j.current||'')}</span></p><button class="btn" onclick="gpost('takeout/cancel').then(refreshGoogle)">Stop</button>`;
+    else h += (j? jobResult(j) : '') + `<p style="margin-top:8px"><button class="btn" onclick="$('#gFiles').click()" ${GP.sending? 'disabled':''}>Add archives…</button>
+      <button class="btn accent" onclick="gpost('takeout/import').then(refreshGoogle)" ${ready && !GP.sending? '':'disabled'}>Import</button>
+      ${t.archives.length && !GP.sending? `<button class="btn danger" onclick="clearArchives()">Delete archives</button>` : ''}</p>`;
+    h += `<details><summary>Large export?</summary><span class="dim">You can also copy the archives straight into ${esc(t.folder)} on the server.</span></details>`;
+    gset('gTakeoutBody', h);
+  }
+}
+function jobResult(j){
+  const bits = [];
+  if(j.state==='error') bits.push(`<p class="bad">${esc(j.error)}</p>`);
+  if(j.state==='cancelled') bits.push('<p>Stopped.</p>');
+  const n = [[j.added,'added'],[j.duplicate,'already in the library'],[j.in_trash,'in your trash, left there'],[j.skipped_trashed,'in Google’s bin, left out'],
+             [j.skipped_locked,'in Google’s Locked Folder, left out'],[j.no_details,'without Google’s details file'],[j.failed,'failed']].filter(x=>x[0]);
+  const un = Object.entries(j.unsupported||{});
+  if(j.state==='done' && !n.length) bits.push('<p>Nothing new.</p>');
+  if(n.length) bits.push(`<p>${n.map(x=>`${x[0].toLocaleString()} ${x[1]}`).join(', ')}.</p>`);
+  if(un.length) bits.push(`<p class="bad">Not imported, because Chitra does not support the format: ${un.map(([e,c])=>`${c} ${esc(e)}`).join(', ')}.</p>`);
+  if((j.errors||[]).length) bits.push(`<details><summary>What failed</summary>${j.errors.map(e=>`<div class="dim">${esc(e)}</div>`).join('')}</details>`);
+  return bits.join('');
+}
+async function saveGoogleClient(){
+  if(await gpost('client', {client_id:$('#gId').value, client_secret:$('#gSecret').value})) refreshGoogle();
+}
+async function connectGoogle(){ const d = await gpost('connect', {origin:location.origin}); if(d) location.href = d.url; }
+async function disconnectGoogle(){
+  if(!confirm('Disconnect Google Photos? Photos already sent stay in Google Photos.')) return;
+  await gpost('disconnect'); refreshGoogle();
+}
+async function sendToGoogle(what){
+  let d = await getJSON('/api/google/status');
+  if(!d.can_send){ openGoogle(); alertGoogle('Connect Google Photos first'); return; }
+  d = await gpost('export', {...what, dry_run:true}); if(!d) return;
+  const left = [d.already_sent && `${d.already_sent} already sent`, d.unsupported && `${d.unsupported} in a format Google does not take`,
+                d.unavailable && `${d.unavailable} locked or no longer there`].filter(Boolean).join(', ');
+  if(!d.queued){ alertGoogle('Nothing to send'+(left? `: ${left}`:'')); return; }
+  if(!confirm(`Send ${plural(d.queued,'item')} (${fmtBytes(d.bytes)}) to your Google Photos? This uses your Google storage.`+(left? `\n\nNot included: ${left}.`:''))) return;
+  if(await gpost('export', what)){ clearSel(); openGoogle(); }
+}
+async function pickGoogle(){
+  // Opened at once, or the browser takes it for an unwanted pop-up.
+  const w = window.open('', '_blank');
+  const d = await gpost('pick');
+  if(!d){ if(w) w.close(); return; }
+  if(w){ w.opener = null; w.location = d.url; } else alertGoogle('Allow pop-ups for Chitra, then try again');
+  refreshGoogle();
+}
+async function clearArchives(){
+  if(!confirm('Delete the Takeout archives from the server? Imported photos stay.')) return;
+  await gpost('takeout/clear'); refreshGoogle();
+}
+// In pieces: an export part can be 50 GB, and a lost connection must not
+// mean starting over.
+async function addArchives(list){
+  const files = [...list]; $('#gFiles').value = '';
+  const PIECE = 16*1024*1024;
+  try{
+    for(const f of files){
+      GP.sending = f.name; let at = 0, tries = 0;
+      while(at < f.size){
+        let r = null, d = {};
+        try{
+          r = await api(`/api/google/takeout/files/${encodeURIComponent(f.name)}?offset=${at}&total=${f.size}`,
+                        {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:f.slice(at, at+PIECE)});
+          d = await r.json();
+        }catch(e){ r = null; }
+        if(r && r.ok){ at = d.complete? f.size : d.size; tries = 0; continue; }
+        if(r && r.status===409 && typeof d.size==='number' && d.size<=f.size && d.size!==at){ at = d.size; continue; }
+        if(r && r.status<500){ alertGoogle(d.error || 'The archive was not accepted'); break; }
+        if(++tries > 5){ alertGoogle(`${f.name}: the connection was lost. Add the same file again to go on.`); break; }
+        await new Promise(ok=> setTimeout(ok, 1000*tries));
+      }
+    }
+  }finally{ GP.sending = null; refreshGoogle(); }
+}
+
 // ---------- scroll date badge ----------
 let badgeTimer;
 document.querySelector('main').addEventListener('scroll', ()=>{
@@ -1903,7 +2068,16 @@ io.observe($('#sentinel'));
 // ---------- boot ----------
 refreshHealth().then(r=>{ if(r) pollScan(); });
 history.replaceState({view:'photos', params:{}}, '');
-refreshAuth().then(()=> switchView('photos', {}, true));
+// Back from Google's sign-in page: say how it went, and tidy the address.
+const gback = new URLSearchParams(location.search).get('google');
+if(gback) history.replaceState({view:'photos', params:{}}, '', '/');
+refreshAuth().then(()=>{
+  switchView('photos', {}, true);
+  if(!gback) return;
+  openGoogle();
+  alertGoogle({connected:'Google Photos is connected', denied:'Google Photos was not connected: permission was not given',
+               expired:'That sign-in took too long or was already used: try again'}[gback] || 'Google Photos could not be connected');
+});
 </script>
 </body>
 </html>

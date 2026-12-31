@@ -126,6 +126,10 @@ Clients: the web app, Android and iOS are all wired (sign-in prompt on 401, Lock
 
 `POST /api/media/{id}/share` mints a `secrets.token_urlsafe(12)` stored on `media.share_token`. `/s/{token}` and `/s/{token}/file` are public, unauthenticated viewer routes — keep this in mind when changing share-related code.
 
+### Google Photos
+
+`google_photos.py` adds the `/api/google` routes (`install()`; it reaches `app.py` through `ctx`, never by import, because `app.py` runs as `__main__`). Sending uses the Library API (append only), receiving the Picker API or Takeout archives: Google removed whole-library reading in 2025. Credentials are in `CACHE_DIR/google_photos.json`, not in the DB. Tests use `tests/fake_google.py`; no test talks to Google.
+
 ### Android client
 
 - `api/PhotoApi.kt` — Retrofit interface, base URL from `SettingsRepository` DataStore preference (`server_url`, default hardcoded to `http://192.168.68.74:8000`). All thumbnail/full/stream URLs are built via `Urls` helpers, not Retrofit calls.

@@ -178,6 +178,26 @@ means `private_to` is set (the item is in someone's Locked folder).
 - **REQ-HTTP-002** Malformed input never causes a 500: bad numbers, missing parameters and non-JSON bodies answer 4xx. **[ASSUMED]**
 - **REQ-HTTP-003** Requests that arrive together never fail because the index is busy, including the first ones against a brand-new index: the index is in WAL mode before the server answers anything. **[ASSUMED]**
 
+## 6a. Google Photos (`REQ-GOOGLE`)
+
+What Google allows (checked 2026-12): apps may add to a library, and read back only what the user picks by hand; a whole library comes out only as a Google Takeout export.
+
+- **REQ-GOOGLE-001** An admin enters a Google OAuth client; a user then connects a Google account through Google's sign-in (state, PKCE, offline access), with only the "add" and "picker" scopes. Google returns people only to an https name or to localhost: any other address is refused with that explanation. Denied, expired and failed sign-ins are told apart.
+- **REQ-GOOGLE-002** Client secret and refresh token live in `CACHE_DIR/google_photos.json` (mode 0600), never in the index database, an API answer or the log; tokens are sent to Google's hosts only. A callback works once, for the session's user who started it. Disconnecting revokes the token at Google. When Google ends the connection the user is asked to connect again and nothing queued is lost.
+- **REQ-GOOGLE-003** Each account has its own connection, queue and picks; deleting the account ends and removes them. Members may connect, send and pick; client setup and Takeout are for admins. All of it works on a read-only library, since it only adds.
+- **REQ-GOOGLE-004** `POST /api/google/export {ids | album_id, dry_run?}` queues items and answers `queued`, `bytes`, `already_sent`, `unsupported`, `unavailable`; a dry run changes nothing. An unchanged item is sent once; an edited one again. Create calls carry at most 50 items and never run side by side.
+- **REQ-GOOGLE-005** The original bytes are sent; files over 16 MiB in resumable pieces that go on where a connection broke. The user sees count and size before anything is sent, since it uses their Google storage.
+- **REQ-GOOGLE-006** Locked and trashed items are never sent, also when locked or trashed after they were queued.
+- **REQ-GOOGLE-007** Sending an album makes a Google album of the same name once and reuses it; items already in Google Photos are only added to it; an album deleted there is made again.
+- **REQ-GOOGLE-008** 429 is retried after 30 s or more, 5xx and lost connections after 1 s or more; at the daily limit the queue waits an hour and goes on. A refused file is marked failed with Google's reason and the rest goes on; a full Google account stops the queue. The queue survives a restart.
+- **REQ-GOOGLE-009** `POST /api/google/pick` opens Google's picker; picked items are downloaded, dated (EXIF, else Google's date) and filed by camera, else under `Google Photos/<YYYY>/<MM-Mon>/`, so that they show in the main feed. An item picked before is not downloaded again.
+- **REQ-GOOGLE-010** Google's copy of an item the library has (same content; or same name, same second and no more pixels) is not added.
+- **REQ-GOOGLE-011** A Takeout import reads every `.zip`/`.tgz` part in `<library>/.google-takeout`; only the Google Photos folder counts. Running it again adds nothing. Formats the library does not support are counted and reported.
+- **REQ-GOOGLE-012** Date, place, favourite and archive state come from the JSON beside each photo, found through Takeout's renaming (46-character cut, `(1)` moved, `-edited`, live-photo films) and across parts; the file's own EXIF wins. Titled folders become albums, year folders do not.
+- **REQ-GOOGLE-013** Items from Google's Locked Folder or bin are left out; an item in this library's trash is not brought back. A damaged part or file is reported and the rest imported; no entry is ever written outside the library.
+- **REQ-GOOGLE-014** Archives can be added from the browser in pieces, going on after a lost connection, or copied into the folder. An import stops before the disk is full. Archives are deleted only on request.
+- **REQ-GOOGLE-015** The web app has a Google Photos panel (setup, connect, progress, results, failures), "Send to Google Photos" for selections and albums, and says how a sign-in ended.
+
 ## 7. Server — hardware acceleration (`REQ-GPU`)
 
 - **REQ-GPU-001** `detect_backend` honours `GPU_BACKEND` (a known name; an unknown one means CPU) and `USE_CUDA=0`; otherwise it picks the first backend in priority order whose encoder is listed and actually encodes a test clip, else CPU.

@@ -17,6 +17,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,7 @@ try:
 except ImportError:
     pass
 
+import google_photos
 import gpu
 
 from flask import (
@@ -298,6 +300,7 @@ def init_db() -> None:
         "CREATE INDEX IF NOT EXISTS idx_media_undated "
         "ON media(trashed_at, archived, taken_at, kind, mtime DESC)"
     )
+    google_photos.init_schema(conn)
     # clip_embedding belongs to clip_indexer.py and may not exist yet; once it
     # does, a partial index turns /api/health's "how many are CLIP-indexed"
     # from a scan over 40k BLOB rows into a count over a tiny index.
@@ -1762,6 +1765,7 @@ def delete_user(uid: int):
     db().execute("UPDATE absent_media SET state = json_set(state, '$.private_to', NULL) "
                  "WHERE json_extract(state, '$.private_to') = ?", (uid,))
     db().execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+    google_photos.forget_user(uid)
     n = db().execute("DELETE FROM users WHERE id = ?", (uid,)).rowcount
     db().commit()
     if not n:
@@ -1930,7 +1934,9 @@ def _readonly_guard():
         # than the files in it: neither writes a byte to any media.
         or request.path.startswith(("/api/persons", "/api/user_albums", "/api/users", "/api/login",
                                     "/api/logout", "/api/locked", "/api/media/lock", "/api/media/unlock",
-                                    "/api/albums/lock"))
+                                    "/api/albums/lock",
+                                    # Sends copies out, or adds files like an upload does.
+                                    "/api/google"))
     )
     if not allowed:
         return jsonify({"ok": False, "error": "read-only library"}), 403
@@ -1939,7 +1945,7 @@ def _readonly_guard():
 LOG_REQUESTS = os.environ.get("LOG_REQUESTS", "1").lower() in ("1", "true", "yes")
 
 
-_SECRET_PARAMS = {"session", "token", "password"}
+_SECRET_PARAMS = {"session", "token", "password", "code", "state"}
 
 
 def _loggable_path() -> str:
@@ -4485,8 +4491,12 @@ def _serve(host: str, port: int) -> None:
     app.run(host=host, port=port, threaded=True)
 
 
+google_photos.install(sys.modules[__name__])
+
+
 def main() -> None:
     init_db()
+    google_photos.resume_exports()
     start_background_scan()
     start_purge_loop()
     if os.environ.get("THUMB_WARM", "0").lower() in ("1", "true", "yes"):
