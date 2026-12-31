@@ -758,10 +758,11 @@ def test_a_sign_in_expires(client, google):
 def test_one_import_at_a_time_and_its_archives_stay_meanwhile(client, google, library, monkeypatch):
     import threading
     put_archive(library, "t.zip", {Y + f"{i}.jpg": support.jpeg_bytes(color=(i, 9, 9)) for i in range(3)})
-    go, real = threading.Event(), gp.store_file
-    monkeypatch.setattr(gp, "store_file", lambda *a, **k: (go.wait(10), real(*a, **k))[1])
+    go, begun, real = threading.Event(), threading.Event(), gp.store_file
+    monkeypatch.setattr(gp, "store_file", lambda *a, **k: (begun.set(), go.wait(10), real(*a, **k))[2])
     client.post("/api/google/takeout/import")
     try:
+        assert begun.wait(5)
         assert client.post("/api/google/takeout/import").status_code == 409
         assert client.post("/api/google/takeout/clear").status_code == 409
         client.post("/api/google/takeout/cancel")
@@ -806,3 +807,133 @@ def test_a_new_start_waits_for_the_stopped_job_to_end(client, google, library):
     finally:
         go.set()
     assert wait(gp._exports[0])["state"] == "done" and len(google.items) == 1
+
+
+# ---------- from the second review ----------
+
+@pytest.mark.req("REQ-GOOGLE-008")
+@pytest.mark.parametrize("again", ["export", "export/retry"])
+def test_sending_again_while_a_stopped_upload_still_runs_loses_nothing(client, google, library, monkeypatch, again):
+    import threading
+    ids = add(library, "A/a.jpg", "A/b.jpg")
+    connect(client)
+    if again == "export/retry":
+        with chitra.app.app_context():
+            gp.queue_export(0, ids, 0, False)
+        library.execute("UPDATE google_exports SET status = 'failed'")
+    go, real = threading.Event(), threading.Thread.join
+    begun = threading.Event()
+    google.hooks["/v1/uploads"] = lambda: (begun.set(), go.wait(10))
+    client.post("/api/google/export", json={"ids": ids})
+    monkeypatch.setattr(threading.Thread, "join", lambda self, t=None: real(self, 0.05 if t == 5 else t))
+    try:
+        assert begun.wait(5)
+        client.post("/api/google/export/cancel")
+        assert client.get("/api/google/status").get_json()["export"]["pending"] == 0
+        if again == "export":
+            assert client.post("/api/google/export", json={"ids": ids}).get_json()["queued"] == 2
+        else:
+            library.execute("UPDATE google_exports SET status = 'failed'")
+            client.post("/api/google/export/retry")
+    finally:
+        go.set()
+    assert wait(gp._exports[0])["state"] == "done"
+    assert sorted(i["name"] for i in google.items) == ["a.jpg", "b.jpg"]
+
+
+@pytest.mark.req("REQ-GOOGLE-012", "REQ-GOOGLE-013")
+def test_a_part_added_later_completes_what_came_in_without_it(client, google, library):
+    pics = {n: support.jpeg_bytes(color=(i * 30, 9, 9)) for i, n in enumerate(("a.jpg", "l.jpg", "t.jpg"))}
+    put_archive(library, "takeout-20260101T000000Z-001.zip", {Y + n: b for n, b in pics.items()})
+    assert run_takeout(client)["no_details"] == 3
+    put_archive(library, "takeout-20260101T000000Z-002.zip", {
+        Y + "a.jpg.json": side(1500000000, 12.5, 77.5, archived=True), Y + "l.jpg.json": side(inLockedFolder=True),
+        Y + "t.jpg.json": side(trashed=True)})
+    info = run_takeout(client)
+    a = library.row(library.id("a.jpg"))
+    assert (a["taken_at"], a["lat"], a["lng"], a["archived"]) == (1500000000, 12.5, 77.5, 1)
+    # Already visible here: that has to be said, by name.
+    assert info["failed"] == 2 and all(any(n in e for e in info["errors"]) for n in ("l.jpg", "t.jpg"))
+    # What the user changes afterwards is theirs.
+    library.set(a["id"], archived=0, taken_at=5.0)
+    library.set(library.id("l.jpg"), private_to=7)
+    client.post(f"/api/media/{library.id('t.jpg')}/trash")
+    assert run_takeout(client)["failed"] == 0
+    a = library.row(a["id"])
+    assert (a["archived"], a["taken_at"]) == (0, 5.0)
+
+
+@pytest.mark.req("REQ-GOOGLE-013", "REQ-GOOGLE-014")
+def test_photos_wait_for_a_part_that_is_still_arriving(client, google, library):
+    put_archive(library, "takeout-20260101T000000Z-001.zip", {
+        Y + "a.jpg": support.jpeg_bytes(color=(1, 1, 1)), Y + "a.jpg.json": side(), Y + "b.jpg": support.jpeg_bytes(color=(2, 2, 2))})
+    (library.media / ".google-takeout" / "takeout-20260101T000000Z-002.zip.part").write_bytes(b"PK")
+    info = run_takeout(client)
+    assert (info["added"], info["failed"]) == (1, 1) and "b.jpg" in info["errors"][0]
+
+
+@pytest.mark.req("REQ-GOOGLE-013")
+def test_a_disk_error_in_the_second_reading_is_reported(client, google, library, monkeypatch):
+    put_archive(library, "t.zip", {Y + f"{i}.jpg": support.jpeg_bytes(color=(i, 9, 9)) for i in range(3)})
+    real, calls = gp._entries, []
+
+    def entries(path):
+        calls.append(path)
+        for n, e in enumerate(real(path)):
+            if len(calls) == 2 and n == 1:
+                raise OSError(5, "Input/output error")
+            yield e
+    monkeypatch.setattr(gp, "_entries", entries)
+    info = run_takeout(client)
+    assert info["added"] == 1 and info["failed"] == 1 and "t.zip" in info["errors"][0]
+
+
+@pytest.mark.req("REQ-GOOGLE-002")
+@pytest.mark.parametrize("ok", [True, False])
+def test_an_answer_for_the_previous_connection_is_not_used(client, google, library, ok):
+    connect(client)
+
+    def reconnect():
+        google.hooks.clear()
+        gp._set_account(0, {"refresh_token": "RT2", "scopes": list(fake_google.ALL_SCOPES)})
+    google.hooks["/token"] = reconnect
+    if not ok:
+        google.token_status = [(400, "invalid_grant")]
+    assert gp._token(0) == "AT"
+    assert [c.get("refresh_token") for c in google.token_calls[-2:]] == ["RT", "RT2"]
+    assert gp._account(0)["refresh_token"] == "RT2"
+
+
+@pytest.mark.req("REQ-GOOGLE-002")
+def test_history_is_cleared_before_the_new_person_is_noted(client, google, library, monkeypatch):
+    connect(client)
+    google.sub = "person-2"
+    monkeypatch.setattr(gp, "_clear_history", lambda uid: 1 / 0)
+    q = begin(client)
+    monkeypatch.setitem(chitra.app.config, "PROPAGATE_EXCEPTIONS", False)
+    client.get("/api/google/callback", query_string={"state": q["state"], "code": "good-code"})
+    assert gp._load_store()["people"]["0"] == "person-1"
+
+
+@pytest.mark.req("REQ-GOOGLE-006")
+def test_the_bytes_of_a_locked_photo_are_not_even_uploaded(client, google, library):
+    ids = add(library, *[f"A/p{i}.jpg" for i in range(6)])
+    connect(client)
+    last = sorted(ids)[-2:]             # sent in this order, three side by side
+    google.hooks["/v1/uploads"] = lambda: library.execute("UPDATE media SET private_to = 7 WHERE id IN (?, ?)", last)
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    assert google.count("/v1/uploads") == len(google.items) == 4
+
+
+@pytest.mark.req("REQ-GOOGLE-007")
+def test_an_album_google_keeps_refusing_does_not_go_round_in_circles(client, google, library):
+    ids = add(library, "A/a.jpg", "A/b.jpg")
+    connect(client)
+    client.post("/api/google/export", json={"ids": ids})
+    wait(gp._exports[0])
+    aid = client.post("/api/user_albums", json={"name": "Ooty", "media_ids": ids}).get_json()["album"]["id"]
+    google.fail_next(":batchAdd", 400, 1000)
+    client.post("/api/google/export", json={"album_id": aid})
+    assert wait(gp._exports[0])["state"] == "done"
+    assert len(google.albums) == 2 and google.count(":batchAdd") < 10

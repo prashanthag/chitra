@@ -104,7 +104,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             media_id TEXT NOT NULL,
             album_id INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,              -- of the file that was sent
-            status TEXT NOT NULL,           -- 'pending' | 'done' | 'failed' | 'skipped'
+            status TEXT NOT NULL,           -- 'pending' | 'done' | 'failed' | 'skipped' | 'cancelled'
             error TEXT,
             google_id TEXT,
             queued_at REAL NOT NULL,
@@ -125,6 +125,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
             media_id TEXT NOT NULL,
             PRIMARY KEY (user_id, google_id)
         );
+        -- Takeout photos that came in without their JSON: when the part of
+        -- the export that has it is added later, they are completed, once.
+        CREATE TABLE IF NOT EXISTS google_undetailed (content_hash TEXT PRIMARY KEY);
         """
     )
 
@@ -280,26 +283,33 @@ def _form(url: str, fields: dict) -> dict:
 def _token(uid: int) -> str:
     key = (str(_store_path()), uid)
     with _refreshing[uid]:
-        tok = _access.get(key)
-        if tok and tok[1] > time.time() + 60:
-            return tok[0]
-        acc, client = _account(uid), _client()
-        if not acc or not client:
-            raise GoogleError("Connect Google Photos first", code="signed_out")
-        try:
-            d = _form(TOKEN_URL, {"client_id": client[0], "client_secret": client[1],
-                                  "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"})
-        except GoogleError as e:
-            if e.code == "invalid_grant":
-                _set_account(uid, None)
-                raise GoogleError("Google ended the connection: connect again", code="signed_out") from None
-            if 400 <= e.status < 500 and e.status != 429:
-                raise GoogleError(f"Google refused the client ID or secret ({e})", code="refused") from None
-            raise
-        if not d.get("access_token"):
-            raise GoogleError("Google sent no access token")
-        _access[key] = (d["access_token"], time.time() + float(d.get("expires_in") or 3600))
-        return d["access_token"]
+        while True:
+            tok = _access.get(key)
+            if tok and tok[1] > time.time() + 60:
+                return tok[0]
+            acc, client = _account(uid), _client()
+            if not acc or not client:
+                raise GoogleError("Connect Google Photos first", code="signed_out")
+            try:
+                d = _form(TOKEN_URL, {"client_id": client[0], "client_secret": client[1],
+                                      "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"})
+            except GoogleError as e:
+                if e.code == "invalid_grant":
+                    with _store_lock:
+                        if (_account(uid) or acc)["refresh_token"] != acc["refresh_token"]:
+                            continue            # connected anew meanwhile
+                        _set_account(uid, None)
+                    raise GoogleError("Google ended the connection: connect again", code="signed_out") from None
+                if 400 <= e.status < 500 and e.status != 429:
+                    raise GoogleError(f"Google refused the client ID or secret ({e})", code="refused") from None
+                raise
+            if not d.get("access_token"):
+                raise GoogleError("Google sent no access token")
+            with _store_lock:
+                if (_account(uid) or {}).get("refresh_token") != acc["refresh_token"]:
+                    continue                    # the answer is for another connection
+                _access[key] = (d["access_token"], time.time() + float(d.get("expires_in") or 3600))
+            return d["access_token"]
 
 
 def _call(job: "Job", method: str, url: str, headers: dict | None = None, data=None, timeout: float = 120):
@@ -350,7 +360,6 @@ class Job:
         self.stopped = False
         self.remade: set[int] = set()   # albums made anew at Google by this job
         self.hurry = False              # somebody waits for the answer: no long retries
-        self.drop_before = 0.0          # on stopping, forget what was queued until then
         self.after: threading.Thread | None = None      # start when this one has ended
         self.thread: threading.Thread | None = None
 
@@ -369,9 +378,6 @@ class Job:
             except Exception as e:
                 print(f"[google] job failed: {type(e).__name__}: {e}")
                 self.info.update(state="error", error=f"Stopped by an unexpected problem ({type(e).__name__})")
-            if self.drop_before:
-                with ctx.app.app_context():
-                    _drop_pending(self.uid, self.drop_before)
         self.thread = threading.Thread(target=run, daemon=True, name="google")
         self.thread.start()
         return self
@@ -463,22 +469,16 @@ def start_export(uid: int) -> None:
 
 
 def cancel_export(uid: int, drop: bool) -> None:
-    """Stop sending; with `drop`, forget what is still waiting. The job does
-    that itself, or an item just created at Google would be forgotten too."""
-    job, now = _exports.get(uid), time.time()
+    """Stop sending; with `drop`, give up what is waiting. Those rows are
+    marked at once, so sending them again counts as new, and are deleted by
+    the next job: one may be on its way right now and still become 'done'."""
+    if drop:
+        ctx.db().execute("UPDATE google_exports SET status = 'cancelled' WHERE user_id = ? AND status = 'pending'", (uid,))
+        ctx.db().commit()
+    job = _exports.get(uid)
     if job and job.active:
-        if drop:
-            job.drop_before = now
         job.cancel()
         job.thread.join(5)
-    if drop and not (job and job.active):
-        _drop_pending(uid, now)
-
-
-def _drop_pending(uid: int, before: float) -> None:
-    ctx.db().execute("DELETE FROM google_exports WHERE user_id = ? AND status = 'pending' AND queued_at <= ?",
-                     (uid, before))
-    ctx.db().commit()
 
 
 def resume_exports() -> None:
@@ -491,6 +491,8 @@ def resume_exports() -> None:
 
 
 def _run_export(job: Job) -> None:
+    ctx.db().execute("DELETE FROM google_exports WHERE user_id = ? AND status = 'cancelled'", (job.uid,))
+    ctx.db().commit()
     while True:
         job.check()
         try:
@@ -1226,12 +1228,14 @@ def _run_takeout(job: Job) -> None:
     # Keys begin with the export, so that two people's do not mix.
     sidecars: dict[str, Sidecars] = defaultdict(Sidecars)
     titles: dict[str, str] = {}
-    incomplete: set[str] = set()        # exports of which a part cannot be read to its end
+    reported: set[Path] = set()
 
     def export_of(path: Path) -> str:
         m = _EXPORT.match(path.name)
         return m.group(0).lower() if m else ""
 
+    # Exports of which a part is still arriving or cannot be read to its end.
+    incomplete = {export_of(Path(a["name"])) for a in archives() if not a["complete"]}
     for path in files:
         info["current"] = f"Reading {path.name}"
         try:
@@ -1262,6 +1266,7 @@ def _run_takeout(job: Job) -> None:
                     titles[key] = d["title"].strip()[:200]
         except _ARCHIVE_ERRORS as e:
             incomplete.add(export_of(path))
+            reported.add(path)
             _note_failure(job, path.name, f"the archive is damaged ({type(e).__name__}): download it again")
     if not info["total"] and not info["failed"]:
         raise GoogleError("There are no Google Photos pictures in these archives")
@@ -1290,26 +1295,35 @@ def _run_takeout(job: Job) -> None:
                     ctx.db().rollback()
                     _note_failure(job, base, str(e) or type(e).__name__)
                 info["done"] += 1
-        except _ARCHIVE_ERRORS:
-            pass                            # said above, when it was read first
+        except _ARCHIVE_ERRORS as e:
+            if path not in reported:        # or it was said when it was read first
+                _note_failure(job, path.name, f"reading it broke off ({e}): import again")
     info["current"] = None
+
+
+def _say_if_visible(chash: str | None, why: str) -> None:
+    """A photo Google holds locked or deleted may have come in earlier, when
+    its JSON was missing. Only the user can say what is to become of it."""
+    if ctx.db().execute("SELECT 1 FROM google_undetailed u JOIN media m ON m.content_hash = u.content_hash "
+                        "WHERE u.content_hash = ? AND m.private_to IS NULL AND m.trashed_at IS NULL", (chash,)).fetchone():
+        where = "Locked Folder" if why == "skipped_locked" else "bin"
+        raise ValueError(f"is in Google's {where}, but came in earlier without its details: lock or delete it here")
 
 
 def _import_entry(job: Job, base: str, size: int, opener, facts: dict | None, title: str | None,
                   albums: dict[str, int], incomplete: bool, locked: bool) -> None:
     info, db = job.info, ctx.db()
-    if locked or (facts or {}).get("inLockedFolder"):
-        # Never brought in where everybody can see it.
-        info["skipped_locked"] += 1
+    if (facts or {}).get("damaged") or (facts is None and incomplete and not locked):
+        raise ValueError("its details are in a part that is damaged or not complete, so it may be a locked photo: "
+                         "add that part again, then import")
+    keep_out = "skipped_locked" if locked or (facts or {}).get("inLockedFolder") \
+        else "skipped_trashed" if (facts or {}).get("trashed") else None
+    if keep_out and not db.execute("SELECT 1 FROM google_undetailed LIMIT 1").fetchone():
+        info[keep_out] += 1             # never brought in where everybody can see it
         return
-    if (facts or {}).get("trashed"):
-        info["skipped_trashed"] += 1
-        return
-    if (facts or {}).get("damaged") or (facts is None and incomplete):
-        raise ValueError("its details could not be read, so it may be a locked photo: download the archive again")
-    if facts is None or facts.get("conflict"):
+    if not keep_out and (facts is None or facts.get("conflict")):
         info["no_details"] += 1
-        facts = {}
+        facts = None
     _need_room(size)
     tmp = _staging() / f"{uuid.uuid4().hex}{Path(base).suffix.lower()}"
     try:
@@ -1323,6 +1337,12 @@ def _import_entry(job: Job, base: str, size: int, opener, facts: dict | None, ti
                 out.write(buf)
             if left:
                 raise OSError("cut short")
+        chash = ctx.quick_hash_file(tmp)
+        if keep_out:
+            _say_if_visible(chash, keep_out)
+            info[keep_out] += 1
+            return
+        known, facts = facts is not None, facts or {}
         outcome, mid = store_file(tmp, base, taken=facts.get("taken"), lat=facts.get("lat"), lng=facts.get("lng"))
     finally:
         tmp.unlink(missing_ok=True)
@@ -1332,6 +1352,12 @@ def _import_entry(job: Job, base: str, size: int, opener, facts: dict | None, ti
     now = time.time()
     if outcome == "added" and facts.get("archived"):
         db.execute("UPDATE media SET archived = 1 WHERE id = ?", (mid,))
+    if outcome == "added" and not known:
+        db.execute("INSERT OR IGNORE INTO google_undetailed (content_hash) VALUES (?)", (chash,))
+    elif known and db.execute("DELETE FROM google_undetailed WHERE content_hash = ?", (chash,)).rowcount:
+        db.execute("UPDATE media SET taken_at = COALESCE(taken_at, ?), lng = CASE WHEN lat IS NULL THEN ? ELSE lng END, "
+                   "lat = COALESCE(lat, ?), archived = MAX(archived, ?) WHERE id = ?",
+                   (facts.get("taken"), facts.get("lng"), facts.get("lat"), int(bool(facts.get("archived"))), mid))
     public = "SELECT ?, ? FROM media WHERE id = ? AND private_to IS NULL"
     if facts.get("favorited"):
         db.execute(f"INSERT OR IGNORE INTO favorites (media_id, created_at) {public}", (mid, now, mid))
@@ -1473,14 +1499,15 @@ def finish_connect(uid: int, args) -> str:
         _revoke(d)
         return "denied"
     who = _who(d.get("id_token"))
-    with _store_lock:
-        store = _load_store()
-        same = who and store["people"].get(str(uid)) == who
-        store["people"][str(uid)] = who
-        _save_store(store)
-    if not same:                        # what was sent to another account is not in this one
+    if not who or _load_store()["people"].get(str(uid)) != who:
+        # What was sent to another account is not in this one. Noted only
+        # after clearing: if that fails, the next try clears again.
         cancel_export(uid, drop=True)
         _clear_history(uid)
+        with _store_lock:
+            store = _load_store()
+            store["people"][str(uid)] = who
+            _save_store(store)
     _set_account(uid, {"refresh_token": d["refresh_token"], "scopes": scopes, "connected_at": time.time()})
     return "connected"
 

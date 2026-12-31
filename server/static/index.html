@@ -1956,7 +1956,7 @@ function renderGoogle(){
     const t = s.takeout, j = t.job, busy = j && j.state==='running', ready = t.archives.filter(a=>a.complete).length;
     let h = `<p>Google lets no app read a whole library, so this uses its own export, with original files, dates, places, albums and favourites:</p>
       <ol><li>On <a href="https://takeout.google.com/settings/takeout/custom/photos" target="_blank" rel="noopener">Google Takeout</a>, export only Google Photos and download every part.</li>
-      <li>Add all parts here, then import. Photos you already have are not added twice.</li></ol>`;
+      <li>Add <b>all</b> parts here before you import: the details of a photo, also that it is locked, may be in another part. Photos you already have are not added twice.</li></ol>`;
     h += t.archives.map(a=>`<div>${a.complete? '✓':'…'} ${esc(a.name)} <span class="dim">${fmtBytes(a.size)}${a.complete? '' : (GP.sending===a.name? ' received' : ' received, not complete: add the same file again to go on')}</span></div>`).join('');
     if(busy) h += `<progress max="${j.total||1}" value="${j.done}" aria-label="Imported"></progress><p>${j.done.toLocaleString()} of ${j.total.toLocaleString()} <span class="dim">${esc(j.current||'')}</span></p><button class="btn" onclick="gpost('takeout/cancel').then(refreshGoogle)">Stop</button>`;
     else h += (j? jobResult(j) : '') + `<p style="margin-top:8px"><button class="btn" onclick="$('#gFiles').click()" ${GP.sending? 'disabled':''}>Add archives…</button>
@@ -1975,7 +1975,7 @@ function jobResult(j){
   const un = Object.entries(j.unsupported||{});
   if(j.state==='done' && !n.length) bits.push('<p>Nothing new.</p>');
   if(n.length) bits.push(`<p>${n.map(x=>`${x[0].toLocaleString()} ${x[1]}`).join(', ')}.</p>`);
-  if(j.no_details) bits.push('<p class="dim">Photos without a details file have only the date and place stored in the photo itself. If you left out a part of the export, add it and import again.</p>');
+  if(j.no_details) bits.push('<p class="dim">Photos without a details file have only the date and place stored in the photo itself. If you left out a part of the export, add it and import again: their dates and places are then filled in.</p>');
   if(j.outside) bits.push(`<p class="dim">${plural(j.outside,'picture')} outside the Google Photos folder of the export left out.</p>`);
   if(un.length) bits.push(`<p class="bad">Not imported, because Chitra does not support the format: ${un.map(([e,c])=>`${c} ${esc(e)}`).join(', ')}.</p>`);
   if((j.errors||[]).length) bits.push(`<details><summary>What failed</summary>${j.errors.map(e=>`<div class="dim">${esc(e)}</div>`).join('')}</details>`);
